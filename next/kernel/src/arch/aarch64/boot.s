@@ -6,6 +6,10 @@
 .equ SCR_EL3_VALUE, (1 << 10) | (0b11 << 4) | (1 << 0)
 // HCR_EL2: EL1 is AArch64.
 .equ HCR_EL2_VALUE, (1 << 31)
+// MDCR_EL2: debug exceptions go to EL2 (TDE, bit 8), and EL1's debug registers trap to it
+// (TDA, TDOSA, TDRA, bits 9 to 11). All are cleared, so Den's single step reaches EL1. The
+// rest, such as how many PMU counters EL1 has, are left as the firmware set them.
+.equ MDCR_EL2_TO_EL2, (0b1111 << 8)
 // SCTLR_EL1: the reserved-as-1 bits only, so the MMU and caches are off.
 .equ SCTLR_EL1_VALUE, 0x30D00800
 
@@ -134,6 +138,9 @@ from_el3:
 from_el2:
     ldr     x1, =HCR_EL2_VALUE
     msr     hcr_el2, x1
+    mrs     x1, mdcr_el2
+    bic     x1, x1, #MDCR_EL2_TO_EL2
+    msr     mdcr_el2, x1
     ldr     x1, =SCTLR_EL1_VALUE
     msr     sctlr_el1, x1
     ldr     x1, =SPSR_EL1H

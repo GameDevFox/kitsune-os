@@ -102,7 +102,7 @@ try {
   await sleep(LISTEN_MS / 2);
   check("pressing s turns sound on", (await evaluate(`document.getElementById("sent").textContent`)) === "sound on",
     await evaluate(`document.getElementById("sent").textContent`));
-  if (TONE) await fetch(new URL("/key", PAGE), { method: "POST", body: TONE_KEY });
+  if (TONE) await fetch(new URL("/command", PAGE), { method: "POST", body: JSON.stringify({ op: "play", sound: "tone" }) });
   await sleep(LISTEN_MS);
   const pieces = await evaluate("window.pieces");
   const seconds = (LISTEN_MS * 1.5) / MS_PER_SECOND;

@@ -6,7 +6,8 @@
   scripts/card.py new-kernel-only Install just the kernel under that name, padded to a
                                   fixed size so that it can be updated in place, with
                                   a trial copy, its tryboot.txt, and a scratch file for
-                                  testing, and boot it. It needs the images in raw blocks
+                                  testing, and boot it. The images come from TaigaFS,
+                                  on the card's other partition, which this leaves alone
   scripts/card.py old             Boot the old 32-bit kernel again
 
 The card is found by its filesystem UUID, and is only written if it is removable.
@@ -20,7 +21,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-CARD_UUID = "AE82-4BC1"
+CARD_UUID = "8655-C321"
 CARD_LABEL = "boot"
 
 CONFIG = "config.txt"
@@ -32,8 +33,9 @@ LOCAL_IMAGE = Path(__file__).resolve().parent.parent / "target" / NEW_KERNEL
 LOCAL_KERNEL = LOCAL_IMAGE.with_name("kernel-only.img")
 # The kernel can only overwrite a file in place, so this is the most it can ever update
 # itself to without another trip through this script. The firmware reads all of it at boot,
-# at about 5.5 MB/s.
-KERNEL_FILE_BYTES = 512 * 1024
+# at about 5.5 MB/s. `kernel/src/upload.rs` and `link.ld` have the same size, and it must end
+# before the images at 0x400000 once loaded at 0x80000. 1 MB until 2026-12-12.
+KERNEL_FILE_BYTES = 2 * 1024 * 1024
 # Somewhere for the kernel to test writing, that nothing boots from.
 SCRATCH_FILE = "update-test.bin"
 # What the firmware boots once, after the kernel asks it to, so a bad kernel can be tried safely.

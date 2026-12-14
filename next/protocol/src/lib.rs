@@ -1,15 +1,23 @@
 //! The packets the host and kernel send each other over serial.
 //!
-//! A packet on the wire is `00 | COBS(type, payload, crc16) | 00`. COBS removes every
+//! A packet on the wire is `00 | COBS(opcode, arguments, crc16) | 00`. COBS removes every
 //! zero from what it encodes, so a zero can only be a boundary, and a corrupted packet
 //! costs that one packet rather than everything after it. Bytes outside a packet are
 //! ordinary characters, so a person can still type at the same line.
 //!
-//! All fields are little-endian. The CRC is CRC-16/CCITT-FALSE, over the type and payload.
+//! All fields are little-endian. The CRC is CRC-16/CCITT-FALSE, over the opcode and arguments.
 #![cfg_attr(not(test), no_std)]
 
+mod command;
+mod file;
+mod input;
 mod message;
+pub mod opcode;
+mod scene;
 
+pub use command::{after, Command, Eyes, Mouth, Pose, Renderer, Sound, Switch, ALL_EYES, ALL_MOUTHS, ALL_POSES};
+pub use file::{FileName, NewFile, FILE_NAME_BYTES};
+pub use input::Input;
 pub use message::{Message, Target, UploadStatus, CHUNK_BYTES};
 
 const CRC_INITIAL: u16 = 0xFFFF;

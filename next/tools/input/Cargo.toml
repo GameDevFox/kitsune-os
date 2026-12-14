@@ -1,0 +1,17 @@
+[package]
+name = "input"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+
+[dependencies]
+actions = { path = "../../actions" }
+editor = { path = "../../editor" }
+levels = { path = "../../levels" }
+gip = { path = "../../gip" }
+hid_report = { path = "../../hid_report" }
+den = { path = "../../den" }
+memview = { path = "../../memview" }
+protocol = { path = "../../protocol" }
+scenes = { path = "../../scenes" }
+upload = { path = "../upload" }

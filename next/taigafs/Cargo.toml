@@ -1,0 +1,11 @@
+[package]
+name = "taigafs"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+
+[lib]
+bench = false
+
+[dependencies]
+fat = { path = "../fat" }

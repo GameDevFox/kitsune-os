@@ -77,11 +77,14 @@ fn a_message_comes_back_out() {
 }
 
 #[test]
-fn a_key_comes_back_out() {
-    for key in [0, b'0', b'4', 0xFF] {
-        let message = Message::Key(key);
-        assert_eq!(feed(&mut Receiver::new(), &packet(message)), [Received::Message(message)], "{key}");
-    }
+fn an_old_key_press_is_dropped() {
+    // Opcode 2 was a key, before commands, and isn't used again.
+    let mut plain = vec![2, b'3'];
+    plain.extend(crc16(&plain).to_le_bytes());
+    let mut bytes = vec![BOUNDARY];
+    bytes.extend(encoded(&plain));
+    bytes.push(BOUNDARY);
+    assert_eq!(feed(&mut Receiver::new(), &bytes), []);
 }
 
 #[test]
@@ -193,6 +196,9 @@ fn upload_messages_come_back_out() {
         Message::UploadChunk { offset: 123_456, length: CHUNK_BYTES as u8, data },
         Message::UploadChunk { offset: 0, length: 1, data: short },
         Message::UploadCommit,
+        Message::Booted,
+        Message::UseImages { size: 5_898_240, crc32: 0x0BAD_F00D },
+        Message::SaveImages { size: 5_697_112, crc32: 0xFEED_BEEF },
         Message::UploadReply { next_offset: 240, status: UploadStatus::Receiving },
         Message::UploadReply { next_offset: 0, status: UploadStatus::Done },
         Message::UploadReply { next_offset: 7, status: UploadStatus::Refused },
@@ -223,4 +229,69 @@ fn a_chunks_length_only_covers_its_own_data() {
     assert_eq!(length, 4);
     assert_eq!(got[..4], data[..4]);
     assert_eq!(got[4], 0);
+}
+
+#[test]
+fn every_command_comes_back_out() {
+    use crate::command::{Eyes, Mouth, Pose, Renderer, Sound, Switch};
+    let switches = [Switch::Off, Switch::On, Switch::Toggle];
+    let mut commands = vec![Command::Clear, Command::RunChecks, Command::PrintDeviceTree, Command::Play(Sound::Tone), Command::Play(Sound::Clip)];
+    commands.extend((0..4).map(|version| Command::ShowAki { version }));
+    commands.extend(switches.map(Command::Glasses));
+    commands.extend(switches.map(Command::Ears));
+    commands.extend(switches.map(Command::Slide));
+    commands.extend([Pose::Gesture, Pose::Pointing, Pose::JoinedHands, Pose::RelaxedHands].map(Command::Pose));
+    for renderer in [Renderer::Cpu, Renderer::Gpu] {
+        commands.extend(switches.map(|switch| Command::Cube { renderer, switch }));
+    }
+    commands.extend([Eyes::Open, Eyes::Happy, Eyes::Sparkle, Eyes::Embarrassed, Eyes::Angry].map(Command::Eyes));
+    commands.extend([Mouth::Open, Mouth::Closed, Mouth::Smile, Mouth::LargeSmile, Mouth::Grin, Mouth::Pout, Mouth::Angry].map(Command::Mouth));
+    for command in commands {
+        let message = Message::Command(command);
+        assert_eq!(feed(&mut Receiver::new(), &packet(message)), [Received::Message(message)], "{command:?}");
+    }
+}
+
+#[test]
+fn a_command_is_its_opcode_then_its_arguments() {
+    use crate::command::{Mouth, Switch};
+    let mut plain = [0; message::MAX_BYTES];
+    let length = Message::Command(Command::Glasses(Switch::Toggle)).to_bytes(&mut plain);
+    assert_eq!(plain[..length], [12, 2]);
+    let length = Message::Command(Command::Mouth(Mouth::LargeSmile)).to_bytes(&mut plain);
+    assert_eq!(plain[..length], [20, 3]);
+}
+
+/// A packet holding exactly these bytes as its message, with a good CRC.
+fn raw_packet(message: &[u8]) -> Vec<u8> {
+    let mut plain = message.to_vec();
+    plain.extend(crc16(message).to_le_bytes());
+    let mut packet = vec![0];
+    packet.extend(encoded(&plain));
+    packet.push(0);
+    packet
+}
+
+#[test]
+fn a_message_with_a_long_or_reserved_opcode_is_dropped() {
+    for message in [&[0x82, 1, 2][..], &[0x80], &[0x81, 15], &[0x83, 1]] {
+        assert_eq!(feed(&mut Receiver::new(), &raw_packet(message)), [], "{message:?}");
+    }
+}
+
+#[test]
+fn commands_with_the_wrong_arguments_are_dropped() {
+    for message in [&[11][..], &[12, 3], &[13, 2, 0], &[13, 0], &[14, 2], &[15, 0], &[16, 1], &[19, 5], &[19], &[20, 7], &[20, 0, 0], &[21, 3], &[21], &[22, 4], &[22], &[23, 3], &[23]] {
+        assert_eq!(feed(&mut Receiver::new(), &raw_packet(message)), [], "{message:?}");
+    }
+}
+
+#[test]
+fn after_goes_to_the_next_and_round() {
+    use crate::{after, Mouth, Pose, ALL_MOUTHS, ALL_POSES};
+    assert_eq!(after(&ALL_POSES, Pose::Gesture), Pose::Pointing);
+    assert_eq!(after(&ALL_POSES, Pose::RelaxedHands), Pose::Gesture);
+    assert_eq!(after(&ALL_MOUTHS, Mouth::Pout), Mouth::Angry);
+    assert_eq!(after(&ALL_MOUTHS, Mouth::Angry), Mouth::Open);
+    assert_eq!(after(&[1, 2, 3], 9), 1, "one that isn't there starts at the first");
 }

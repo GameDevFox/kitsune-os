@@ -1,0 +1,19 @@
+[package]
+name = "network"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+
+[lib]
+bench = false
+
+[dependencies]
+# Base64 and SHA-1, for accepting a WebSocket upgrade.
+base64 = { version = "=0.23.1", default-features = false }
+sha1_smol = "=1.0.1"
+# CRC-32, for checking what a transfer delivered.
+protocol = { path = "../protocol" }
+
+[dev-dependencies]
+# The DHCP test binds a socket to one interface, which std can't do.
+socket2 = { version = "0.5", features = ["all"] }

@@ -4,12 +4,15 @@ pub mod cycles;
 mod exception;
 mod mmu;
 pub mod timer;
+mod user;
 
 pub use exception::set_interrupt_handler;
-pub use mmu::enable as enable_mmu;
+pub use mmu::{enable as enable_mmu, UserAccess, UserMemory};
+pub use user::{prepare as prepare_user, publish_code, run as run_user, Go, Trap};
 
 global_asm!(include_str!("boot.s"));
 global_asm!(include_str!("vectors.s"));
+global_asm!(include_str!("user.s"));
 
 pub fn halt() -> ! {
     loop {
@@ -26,6 +29,27 @@ pub fn enable_interrupts() {
 
 /// The IRQ bit, in the immediate `daifclr` and `daifset` take: debug, SError, IRQ, FIQ.
 const IRQ_MASK_BIT: u32 = 0b0010;
+
+/// Waits until every earlier memory access is complete, so that what the CPU wrote to
+/// shared memory is visible to a device before a later write, such as a doorbell, tells
+/// the device to look.
+pub fn barrier() {
+    // SAFETY: a barrier changes no state.
+    unsafe { asm!("dsb sy", options(nostack)) };
+}
+
+/// The A72's data cache line, for maintenance by address.
+const CACHE_LINE_BYTES: usize = 64;
+
+/// Writes any cached changes to `bytes` from `start` out to RAM and drops them from the
+/// cache, so a later read through the cache comes from RAM.
+pub fn clean_and_invalidate_data_cache(start: usize, bytes: usize) {
+    for line in (start & !(CACHE_LINE_BYTES - 1)..start + bytes).step_by(CACHE_LINE_BYTES) {
+        // SAFETY: anything changed is written back before it's dropped.
+        unsafe { asm!("dc civac, {}", in(reg) line, options(nostack)) };
+    }
+    barrier();
+}
 
 /// Raises a breakpoint exception, which the handler resumes from.
 pub fn trigger_breakpoint() {

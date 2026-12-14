@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-/// What `sound.js` on the page expects. Changing these means changing it too.
+/// What the page's sound player, `web/src/sound.ts`, expects. Changing these means changing it too.
 const SAMPLE_RATE: &str = "48000";
 const CHANNELS: &str = "2";
 const FORMAT: &str = "s16le";

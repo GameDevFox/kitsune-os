@@ -17,6 +17,14 @@
     b       exception_common
 .endm
 
+// An exception from user mode, which returns to whoever ran the program, in user.s.
+.macro vector_user kind
+    .balign VECTOR_ALIGNMENT
+    stp     x0, x1, [sp, #-16]!
+    mov     x1, #\kind
+    b       leave_user
+.endm
+
 // `kind` is the entry's index in this table, which exception.rs decodes.
 .balign TABLE_ALIGNMENT
 .globl exception_vectors
@@ -29,8 +37,8 @@ exception_vectors:
     vector 5
     vector 6
     vector 7
-    vector 8    // Lower EL, AArch64
-    vector 9
+    vector_user 8   // Lower EL, AArch64: a program in user mode
+    vector_user 9
     vector 10
     vector 11
     vector 12   // Lower EL, AArch32

@@ -17,7 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import line_in
 
 SERVER = sys.argv[1] if len(sys.argv) > 1 else "localhost:8766"
-TONE_KEY = b"7"
+# The command the page's `7` sends: see `server/src/command.rs`.
+TONE_COMMAND = b'{"op": "play", "sound": "tone"}'
 # Middle C on the right, and the G above it on the left.
 EXPECTED = {"left": 392.00, "right": 261.63}
 # How far below its note each side's third harmonic must be, for a sine.
@@ -31,7 +32,7 @@ MIN_TONE_RMS = 1000
 
 def press():
     time.sleep(LEAD_IN_SECONDS)
-    request = urllib.request.Request(f"http://{SERVER}/key", data=TONE_KEY, method="POST")
+    request = urllib.request.Request(f"http://{SERVER}/command", data=TONE_COMMAND, method="POST")
     with urllib.request.urlopen(request) as response:
         response.read()
 

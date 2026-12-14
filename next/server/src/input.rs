@@ -1,4 +1,5 @@
-//! `POST /mouse` and `POST /key`: turn what a browser sends into packets for the kernel.
+//! `POST /mouse`: turns the mouse movements a browser sends into packets for the kernel.
+//! Commands go through `command.rs`.
 //!
 //! The page sends plain numbers, so that it doesn't need to know about packets. There's
 //! no log line per request, as mouse moves come about 60 times a second.
@@ -9,7 +10,6 @@ use std::sync::Mutex;
 use protocol::{Message, MAX_PACKET_BYTES};
 
 const MOUSE_PATH: &str = "/mouse";
-const KEY_PATH: &str = "/key";
 /// Two little-endian `i16`s, `dx` and `dy`.
 const MOUSE_BODY_BYTES: usize = 4;
 const STATUS_OK: u16 = 200;
@@ -25,7 +25,7 @@ fn read_exactly<const LENGTH: usize, R: Read>(mut body: R) -> Option<[u8; LENGTH
     good.then_some(bytes)
 }
 
-fn write_packet<W: Write>(message: Message, port: &Mutex<Option<W>>) -> u16 {
+pub fn write_packet<W: Write>(message: Message, port: &Mutex<Option<W>>) -> u16 {
     let mut packet = [0; MAX_PACKET_BYTES];
     let length = message.encode(&mut packet);
     let mut port = port.lock().expect("a thread panicked while writing to the port");
@@ -38,20 +38,16 @@ fn write_packet<W: Write>(message: Message, port: &Mutex<Option<W>>) -> u16 {
 /// Handles a request if it's for one of these paths, returning its status. `port` is
 /// empty while the serial device is unavailable.
 pub fn handle<R: Read, W: Write>(method: &str, path: &str, body: R, port: &Mutex<Option<W>>) -> Option<u16> {
-    if path != MOUSE_PATH && path != KEY_PATH {
+    if path != MOUSE_PATH {
         return None;
     }
     if method != "POST" {
         return Some(STATUS_METHOD_NOT_ALLOWED);
     }
-    let message = if path == MOUSE_PATH {
-        read_exactly::<MOUSE_BODY_BYTES, _>(body).map(|bytes| Message::MouseMove {
-            dx: i16::from_le_bytes([bytes[0], bytes[1]]),
-            dy: i16::from_le_bytes([bytes[2], bytes[3]]),
-        })
-    } else {
-        read_exactly::<1, _>(body).map(|[key]| Message::Key(key))
-    };
+    let message = read_exactly::<MOUSE_BODY_BYTES, _>(body).map(|bytes| Message::MouseMove {
+        dx: i16::from_le_bytes([bytes[0], bytes[1]]),
+        dy: i16::from_le_bytes([bytes[2], bytes[3]]),
+    });
     Some(message.map_or(STATUS_BAD_REQUEST, |message| write_packet(message, port)))
 }
 
@@ -79,19 +75,9 @@ mod tests {
     }
 
     #[test]
-    fn a_key_reaches_the_port_as_a_packet() {
-        let (status, written) = post(KEY_PATH, b"3");
-        assert_eq!(status, STATUS_OK);
-        assert_eq!(received(&written), [Received::Message(Message::Key(b'3'))]);
-    }
-
-    #[test]
     fn a_body_of_the_wrong_size_writes_nothing() {
         for body in [&[][..], &[1, 2, 3], &[1, 2, 3, 4, 5]] {
             assert_eq!(post(MOUSE_PATH, body), (STATUS_BAD_REQUEST, Vec::new()), "{body:?}");
-        }
-        for body in [&[][..], b"12"] {
-            assert_eq!(post(KEY_PATH, body), (STATUS_BAD_REQUEST, Vec::new()), "{body:?}");
         }
     }
 
@@ -99,19 +85,19 @@ mod tests {
     fn only_post_is_allowed() {
         let port = Mutex::new(Some(Vec::new()));
         assert_eq!(handle("GET", MOUSE_PATH, &[0u8, 0, 0, 0][..], &port), Some(STATUS_METHOD_NOT_ALLOWED));
-        assert_eq!(handle("GET", KEY_PATH, &b"1"[..], &port), Some(STATUS_METHOD_NOT_ALLOWED));
     }
 
     #[test]
     fn no_port_is_reported() {
         let port: Mutex<Option<Vec<u8>>> = Mutex::new(None);
-        assert_eq!(handle("POST", KEY_PATH, &b"1"[..], &port), Some(STATUS_UNAVAILABLE));
+        assert_eq!(handle("POST", MOUSE_PATH, &[1u8, 0, 1, 0][..], &port), Some(STATUS_UNAVAILABLE));
     }
 
     #[test]
     fn other_paths_are_left_for_others() {
         let port = Mutex::new(Some(Vec::new()));
         assert_eq!(handle("POST", "/send", &b"1"[..], &port), None);
+        assert_eq!(handle("POST", "/key", &b"1"[..], &port), None, "keys are gone");
         assert_eq!(port.into_inner().unwrap().unwrap(), Vec::<u8>::new());
     }
 }

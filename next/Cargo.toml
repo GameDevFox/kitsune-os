@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["device_tree", "fat", "kernel", "protocol", "server", "tools/pi", "tools/uart", "tools/upload"]
+members = ["actions", "aarch64", "damage", "den", "device_tree", "document", "editor", "fat", "gip", "hid_report", "hvs", "integrity", "kernel", "levels", "memview", "network", "protocol", "registers", "scenes", "sdio", "broadcom", "wifi", "taigafs", "server", "text_layout", "tools/input", "tools/pi", "tools/uart", "tools/upload"]
 # Host programs can't build for the kernel's target, so plain `cargo` commands
 # only cover the kernel. They have aliases in .cargo/config.toml.
 default-members = ["kernel"]

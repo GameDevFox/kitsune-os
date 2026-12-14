@@ -84,7 +84,7 @@ Keys travel as small framed packets, defined in [`protocol/`](protocol/), not as
 cargo server --device /dev/ttyUSB0      # your adapter's device
 ```
 
-Then open `http://localhost:8766/` in a browser, and press keys on that page. It works without the rest of the setup below, though its video area stays empty without a capture card. `cargo uart --seconds 5` shows the kernel's recent text from another terminal, and `curl --data-binary 1 localhost:8766/key` sends a key from a script.
+Then open `http://localhost:8766/` in a browser, and press keys on that page. It works without the rest of the setup below, though its video area stays empty without a capture card. `cargo uart --seconds 5` shows the kernel's recent text from another terminal, and `curl -d '{"op": "show-aki", "version": 0}' localhost:8766/command` sends a command from a script, as `server/src/command.rs` lists them.
 
 ### A voice clip
 
@@ -104,8 +104,10 @@ Day to day, it's developed with more hardware, and the tools in `tools/` and `sc
 
 ```bash
 cargo clippy                 # lints, including the kernel's ban on floating point
-cargo test -p device_tree -p fat -p pi -p protocol -p server -p uart -p upload --target host-tuple
+cargo test -p device_tree -p fat -p network -p pi -p protocol -p server -p text_layout -p uart -p upload --target host-tuple
 python3 tools/check_images.py qemu    # after build-image: compares QEMU's screen with the expected pictures
 ```
+
+The page, in `web/`, needs Node.js and npm, which `cargo server` uses to build it. The host tests need `dtc` for the device tree crate, and `dnsmasq`, `ip`, `ping` and `unshare` for the network crate, which runs against a real `dnsmasq`, and Linux's own `ping` and sockets, in a private network namespace, with no root needed.
 
 The other checks in `tools/` need the real board and the setup above.

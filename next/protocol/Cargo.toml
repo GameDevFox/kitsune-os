@@ -6,3 +6,11 @@ license.workspace = true
 
 [lib]
 bench = false
+
+[dependencies]
+actions = { path = "../actions" }
+editor = { path = "../editor" }
+gip = { path = "../gip" }
+hid_report = { path = "../hid_report" }
+memview = { path = "../memview" }
+scenes = { path = "../scenes" }

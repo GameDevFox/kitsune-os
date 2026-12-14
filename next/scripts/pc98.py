@@ -108,12 +108,14 @@ def nearest(red, green, blue, choice):
 def pick(red, green, blue, x, y, scale=1):
     """Returns the color to draw for a source color at a position in the base image.
     With a scale, the dither pattern is measured in blocks of that many pixels."""
+    # A layer can reach past the base, as the ears go above it, where no area is.
+    inside = 0 <= x < BASE_WIDTH and 0 <= y < BASE_HEIGHT
     at = y * BASE_WIDTH + x
-    if area_mask(SOFT_AREAS)[at] and to_lab((red, green, blue))[1] > SOFT_MIN_RED:
+    if inside and area_mask(SOFT_AREAS)[at] and to_lab((red, green, blue))[1] > SOFT_MIN_RED:
         red, green, blue = ((value * (100 - SOFT_PERCENT) + toward * SOFT_PERCENT) // 100 for value, toward in zip((red, green, blue), SOFT_TOWARD))
 
-    choice = "pink" if area_mask(PINK_AREAS)[at] else "normal"
-    if area_mask(DARK_AREAS)[at]:
+    choice = "pink" if inside and area_mask(PINK_AREAS)[at] else "normal"
+    if inside and area_mask(DARK_AREAS)[at]:
         lightness, redness, _ = to_lab((red, green, blue))
         if lightness < DARK_MAX_LIGHTNESS and redness < DARK_MAX_RED:
             choice = "dark"

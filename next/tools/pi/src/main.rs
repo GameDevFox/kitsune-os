@@ -27,6 +27,8 @@ const RETRY_PAUSE: Duration = Duration::from_secs(1);
 
 /// The CPSR bit that is set while the core is in 32-bit mode.
 const CPSR_AARCH32: u64 = 1 << 4;
+/// The CPSR bits that give the exception level: 0 is a learner's program, in user mode.
+const CPSR_LEVEL: u64 = 0b1100;
 /// The debug, SError, IRQ and FIQ mask bits.
 const CPSR_MASK_ALL: u64 = 0b1111 << 6;
 
@@ -80,6 +82,34 @@ fn load_and_verify(
     Ok(())
 }
 
+/// Core 0's CPSR, once it's halted.
+fn halted_cpsr(run: &mut impl FnMut(&str) -> Result<String, String>) -> Result<u64, String> {
+    let state = run(&format!("{TARGET} curstate"))?;
+    if state.trim() != "halted" {
+        return Err(format!("core 0 did not halt (state: {}). Try restarting OpenOCD, then power-cycling the Pi.", state.trim()));
+    }
+    parse_register(&run("reg cpsr")?)
+}
+
+/// Halts core 0 in the kernel, returning its CPSR. A learner's program, in user mode, can
+/// neither write the kernel's memory nor start a new one, and has the core nearly all the
+/// time, so if it's caught instead, it's let go until its next exception, which is into the
+/// kernel: its turn ends within a millisecond.
+fn halt_in_kernel(run: &mut impl FnMut(&str) -> Result<String, String>) -> Result<u64, String> {
+    run(&format!("halt {HALT_TIMEOUT_MS}"))?;
+    let cpsr = halted_cpsr(run)?;
+    if cpsr & (CPSR_LEVEL | CPSR_AARCH32) != 0 {
+        return Ok(cpsr);
+    }
+    run(&format!("{TARGET} catch_exc nsec_el1"))?;
+    run("resume")?;
+    run(&format!("wait_halt {HALT_TIMEOUT_MS}"))?;
+    let caught = halted_cpsr(run);
+    // Left on, it would halt the new kernel at its first interrupt.
+    run(&format!("{TARGET} catch_exc off"))?;
+    caught
+}
+
 /// Halts core 0, loads the image, verifies it, and starts it, also leaving a copy in the
 /// upload memory if asked. `run` sends one OpenOCD command and returns its reply.
 fn deploy(
@@ -90,13 +120,7 @@ fn deploy(
     copy_for_install: bool,
 ) -> Result<(), String> {
     run(&format!("targets {TARGET}"))?;
-    run(&format!("halt {HALT_TIMEOUT_MS}"))?;
-    let state = run(&format!("{TARGET} curstate"))?;
-    if state.trim() != "halted" {
-        return Err(format!("core 0 did not halt (state: {}). Try restarting OpenOCD, then power-cycling the Pi.", state.trim()));
-    }
-
-    let cpsr = parse_register(&run("reg cpsr")?)?;
+    let cpsr = halt_in_kernel(run)?;
     if cpsr & CPSR_AARCH32 != 0 {
         run("resume")?;
         return Err("the core is in 32-bit mode, so the card booted the old kernel. \
@@ -233,6 +257,7 @@ mod tests {
     use super::*;
 
     const AARCH64_EL1: &str = "cpsr (/32): 0x600003c5";
+    const AARCH64_EL0: &str = "cpsr (/32): 0x60000340";
     const AARCH32_SVC: &str = "cpsr (/32): 0x800001d3";
     const IMAGE: &[u8] = &[0xa1, 0x00, 0x38, 0xff];
 
@@ -245,6 +270,10 @@ mod tests {
     struct FakeOpenOcd {
         commands: Vec<String>,
         cpsr: &'static str,
+        /// Whether a learner's program has the core, until an exception is caught.
+        in_program: bool,
+        /// Whether the next exception halts it.
+        catching: bool,
         state_when_halted: &'static str,
         load_reply: &'static str,
         /// What `dump_image` writes, or `None` if it writes nothing.
@@ -259,6 +288,8 @@ mod tests {
             Self {
                 commands: Vec::new(),
                 cpsr: AARCH64_EL1,
+                in_program: false,
+                catching: false,
                 state_when_halted: "halted",
                 load_reply: "4 bytes written at address 0x00080000\ndownloaded 4 bytes in 0.04s (1 KiB/s)\n",
                 memory: Some(IMAGE),
@@ -289,6 +320,13 @@ mod tests {
         fn reply(&mut self, command: &str) -> String {
             if command.starts_with("resume") {
                 self.resumed = true;
+            }
+            match command {
+                "bcm2711.cpu0 catch_exc nsec_el1" => self.catching = true,
+                "bcm2711.cpu0 catch_exc off" => self.catching = false,
+                "wait_halt 2000" if self.catching => (self.resumed, self.in_program) = (false, false),
+                "reg cpsr" if self.in_program => return AARCH64_EL0.to_string(),
+                _ => {}
             }
             if command.starts_with("dump_image") {
                 if let Some(memory) = self.memory {
@@ -329,6 +367,18 @@ mod tests {
                 "bcm2711.cpu0 curstate",
             ]
         );
+    }
+
+    #[test]
+    fn a_program_is_let_go_until_the_kernel_has_the_core() {
+        let mut openocd = FakeOpenOcd::new("a_program_is_let_go_until_the_kernel_has_the_core");
+        openocd.in_program = true;
+        assert_eq!(openocd.deploy(), Ok(()));
+        let position = |wanted: &str| openocd.commands.iter().position(|command| command.starts_with(wanted)).unwrap();
+        assert!(position("bcm2711.cpu0 catch_exc nsec_el1") < position("resume"));
+        assert!(position("wait_halt") < position("load_image"));
+        assert!(!openocd.catching, "the new kernel would halt at its first interrupt");
+        assert!(openocd.ran("reg cpsr 0x600003c5"));
     }
 
     #[test]

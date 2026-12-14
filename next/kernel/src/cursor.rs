@@ -56,7 +56,7 @@ impl Cursor {
         for (row, pixels) in self.saved.chunks_exact_mut(WIDTH).enumerate() {
             framebuffer.get_row(left, top + row, pixels);
         }
-        if image::draw(framebuffer, left, top, SPRITE).is_ok() {
+        if image::draw(framebuffer, left as isize, top as isize, SPRITE).is_ok() {
             self.shown_at = Some((left, top));
         }
     }

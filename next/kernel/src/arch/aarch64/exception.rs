@@ -1,4 +1,5 @@
-//! Exception handling at EL1. `vectors.s` saves the CPU state and calls here.
+//! Exception handling at EL1. `vectors.s` saves the CPU state and calls here, but for what
+//! comes from a program in user mode, which is `user.rs`'s.
 
 use core::arch::asm;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -110,14 +111,14 @@ fn describe(class: u64, esr: u64) -> &'static str {
     }
 }
 
-fn read_esr() -> u64 {
+pub(super) fn read_esr() -> u64 {
     let value: u64;
     // SAFETY: reading ESR_EL1 at EL1 has no side effects.
     unsafe { asm!("mrs {}, esr_el1", out(reg) value, options(nomem, nostack)) };
     value
 }
 
-fn read_far() -> u64 {
+pub(super) fn read_far() -> u64 {
     let value: u64;
     // SAFETY: reading FAR_EL1 at EL1 has no side effects.
     unsafe { asm!("mrs {}, far_el1", out(reg) value, options(nomem, nostack)) };

@@ -1,0 +1,14 @@
+[package]
+name = "memview"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+
+[lib]
+bench = false
+
+[dependencies]
+actions = { path = "../actions" }
+aarch64 = { path = "../aarch64" }
+den = { path = "../den" }
+editor = { path = "../editor" }

@@ -1,0 +1,12 @@
+[package]
+name = "letter_search"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+# Its own workspace, so the kernel's doesn't take it in: it's an experiment, run by hand.
+[workspace]
+
+[profile.release]
+debug = false

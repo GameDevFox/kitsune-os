@@ -10,12 +10,26 @@
 use core::cell::UnsafeCell;
 
 use crate::trig::{cos, sin, FRACTION_BITS, ONE, STEPS};
-use crate::pictures::{LOGO_HEIGHT, LOGO_LEFT, LOGO_TOP, LOGO_WIDTH};
+use crate::pictures::{LOGO_HEIGHT, LOGO_WIDTH};
 use crate::video::{Color, Framebuffer, BLACK};
 
-/// At 60 frames a second, the turn takes 3 s, and the rest after it 2 s.
-const TURN_FRAMES: u64 = 180;
-const REST_FRAMES: u64 = 120;
+/// How long a turn and the rest after it take, in frames, at 60 a second.
+#[derive(Clone, Copy)]
+pub struct Pace {
+    pub turn_frames: u64,
+    pub rest_frames: u64,
+}
+
+/// The Playground's: a turn of 3 s, then a rest of 2 s.
+pub const PLAYGROUND: Pace = Pace { turn_frames: 180, rest_frames: 120 };
+
+/// When the turn comes: straight away, as on the Playground, or after a rest, as on the
+/// Title screen, the user's choice.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    Turning,
+    Resting,
+}
 
 /// How far away the viewer is, in pixels, from the axis it turns on. Nearer is more
 /// perspective: at this distance, its near edge grows by about 9% at most.
@@ -64,24 +78,34 @@ impl Source {
 type Sources = [Option<Source>; LOGO_WIDTH];
 
 pub struct Spinner {
-    /// Frames into the turn and rest. It rests from `TURN_FRAMES` on, facing front.
+    /// Frames into the turn and rest. It rests from its pace's `turn_frames` on, facing front.
     frame: u64,
+    pace: Pace,
     original: &'static mut [Color; PIXELS],
     /// Where each column read from last time, so what it drew can be cleared.
     previous: Sources,
     /// Off the screen, while something else has its place.
     hidden: bool,
+    /// The logo's box's top left, facing front.
+    left: usize,
+    top: usize,
 }
 
 impl Spinner {
-    /// Copies the logo off the screen, where it has just been drawn. Only one may exist.
-    pub fn capture(framebuffer: &Framebuffer) -> Self {
+    /// Copies the logo off the screen, where it has just been drawn with its top left at
+    /// `left` and `top`, at least `EXTRA_ROWS` from the top, to turn at `pace`,
+    /// starting as `start` says. Only one may exist at a time.
+    pub fn capture(framebuffer: &Framebuffer, left: usize, top: usize, pace: Pace, start: Start) -> Self {
         // SAFETY: see `Original`, and this is the only place that hands it out.
         let original = unsafe { &mut *ORIGINAL.0.get() };
         for (row, pixels) in original.chunks_exact_mut(LOGO_WIDTH).enumerate() {
-            framebuffer.get_row(LOGO_LEFT, LOGO_TOP + row, pixels);
+            framebuffer.get_row(left, top + row, pixels);
         }
-        Self { frame: 0, original, previous: sources(0), hidden: false }
+        let frame = match start {
+            Start::Turning => 0,
+            Start::Resting => pace.turn_frames,
+        };
+        Self { frame, pace, original, previous: sources(0), hidden: false, left, top }
     }
 
     /// Moves on a frame and draws the logo at its new angle. While it rests, nothing
@@ -90,11 +114,19 @@ impl Spinner {
         if self.hidden {
             return;
         }
-        self.frame = (self.frame + 1) % (TURN_FRAMES + REST_FRAMES);
-        if self.frame > TURN_FRAMES {
+        self.frame = (self.frame + 1) % (self.pace.turn_frames + self.pace.rest_frames);
+        if self.frame > self.pace.turn_frames {
             return;
         }
-        self.draw(framebuffer, sources((STEPS as u64 * self.frame / TURN_FRAMES) as i64));
+        self.draw(framebuffer, sources((STEPS as u64 * self.frame / self.pace.turn_frames) as i64));
+    }
+
+    /// Draws the logo as it is now again, over whatever's been drawn in its box since.
+    pub fn redraw(&mut self, framebuffer: &Framebuffer) {
+        if !self.hidden {
+            let frame = self.frame.min(self.pace.turn_frames);
+            self.draw(framebuffer, sources((STEPS as u64 * frame / self.pace.turn_frames) as i64));
+        }
     }
 
     /// Erases the logo, wherever it reached, and stops it until `show`.
@@ -109,7 +141,7 @@ impl Spinner {
     pub fn show(&mut self, framebuffer: &Framebuffer) {
         if self.hidden {
             self.hidden = false;
-            self.frame = TURN_FRAMES;
+            self.frame = self.pace.turn_frames;
             self.draw(framebuffer, sources(0));
         }
     }
@@ -119,7 +151,7 @@ impl Spinner {
     /// below, only columns that have the logo now or had it last time are touched, which
     /// keeps clear of the square.
     fn draw(&mut self, framebuffer: &Framebuffer, sources: Sources) {
-        let top = LOGO_TOP - EXTRA_ROWS;
+        let top = self.top - EXTRA_ROWS;
         let inside_box = EXTRA_ROWS..EXTRA_ROWS + LOGO_HEIGHT;
         for drawn_row in 0..DRAWN_ROWS {
             let color = |source: &Option<Source>| match source.and_then(|source| Some((source.column, source.row(drawn_row)?))) {
@@ -127,7 +159,7 @@ impl Spinner {
                 None => BLACK,
             };
             if inside_box.contains(&drawn_row) {
-                framebuffer.put_row(LOGO_LEFT, top + drawn_row, sources.iter().map(color));
+                framebuffer.put_row(self.left, top + drawn_row, sources.iter().map(color));
                 continue;
             }
             let touched = |column: usize| {
@@ -143,7 +175,7 @@ impl Spinner {
                 while column < LOGO_WIDTH && touched(column) {
                     column += 1;
                 }
-                framebuffer.put_row(LOGO_LEFT + start, top + drawn_row, sources[start..column].iter().map(color));
+                framebuffer.put_row(self.left + start, top + drawn_row, sources[start..column].iter().map(color));
             }
         }
         self.previous = sources;

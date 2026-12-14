@@ -2,6 +2,11 @@
 /scripts/__pycache__/
 /target/
 /tools/__pycache__/
+/tools/experiments/letter_search/target/
+/web/dist/
+
+# Installed packages, from web/package-lock.json
+/web/node_modules/
 
 # Each machine's own choice of recording, for tools/voice.py
 /voice.local.json

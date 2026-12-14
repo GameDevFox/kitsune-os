@@ -162,30 +162,81 @@ class Slots(unittest.TestCase):
 
     def test_every_picture_of_aki_uses_the_look(self):
         for name, source, _, reduction in self.make_assets.SLOTS:
-            if source.startswith("aki/") and not name.startswith("aki-original"):
+            if name.startswith("aki") and not name.startswith("aki-original") and source is not None:
                 self.assertIsInstance(reduction, self.make_assets.Pc98, name)
 
-    def test_each_mouth_is_rendered_where_the_kernel_draws_it(self):
-        pictures = (NEXT / "kernel/src/pictures.rs").read_text()
-        found = re.findall(r"mouth: assets::(\w+), mouth_left: (\d+), mouth_top: (\d+)", pictures)
+    def versions(self):
+        """Each version in `aki.rs`: its slots' name in `make-assets.py`, whether it has the
+        extras, and where it draws its mouth and eyes."""
+        aki = (NEXT / "kernel/src/aki.rs").read_text()
+        pattern = r"slots: assets::(\w+), extras: (true|false), poses: (?:true|false), mouth_left: (-?\d+), mouth_top: (-?\d+), eyes_left: (-?\d+), eyes_top: (-?\d+)"
+        found = re.findall(pattern, aki)
         self.assertEqual(len(found), 4)
+        return [(constant.lower().replace("_", "-"), flag == "true", (int(a), int(b)), (int(c), int(d))) for constant, flag, a, b, c, d in found]
+
+    def ears(self):
+        """Where `aki.rs` draws the ears, on every version that has them."""
+        aki = (NEXT / "kernel/src/aki.rs").read_text()
+        return tuple(int(re.search(rf"const EARS_{side}: isize = (-?\d+);", aki).group(1)) for side in ("LEFT", "TOP"))
+
+    def test_each_layer_is_rendered_where_the_kernel_draws_it(self):
         slots = {slot[0]: slot for slot in self.make_assets.SLOTS}
-        original = next(item for item in found if item[0] == "AKI_ORIGINAL_MOUTH")
-        self.assertEqual((int(original[1]), int(original[2])), (MOUTH_LEFT, MOUTH_TOP))
-        found.remove(original)
-        names = {"AKI_MOUTH": "aki-mouth2", "AKI_X2_MOUTH": "aki-x2-mouth", "AKI_X4_MOUTH": "aki-x4-mouth"}
-        width, height, _ = load("mouth2.png")
-        for constant, left, top in found:
-            reduction = slots[names[constant]][3]
-            box = pc98.block_box(reduction.left, reduction.top, width, height, reduction.scale)
-            self.assertEqual(box[:2], (int(left), int(top)), constant)
+        for prefix, extras, mouth, eyes in self.versions():
+            for layer, source, place, extra in self.make_assets.AKI_LAYERS:
+                name = f"{prefix}-{layer}"
+                _, slot_source, _, reduction = slots[name]
+                if extra and not extras:
+                    self.assertIsNone(slot_source, f"{name} is empty, as the kernel never draws it")
+                    continue
+                self.assertIsNotNone(slot_source, name)
+                drawn = mouth if layer.startswith("mouth") else self.ears() if layer == "ears" else eyes
+                if layer == "ears":
+                    self.assertTrue(reduction is None or reduction.scale == 1, "ears are only drawn at full size")
+                if reduction is None:
+                    self.assertEqual(drawn, place, name)
+                    continue
+                width, height, _ = self.make_assets.load_rgba(self.make_assets.IMAGES / source)
+                self.assertEqual((reduction.left, reduction.top), place, name)
+                box = pc98.block_box(reduction.left, reduction.top, width, height, reduction.scale)
+                self.assertEqual(box[:2], drawn, name)
+
+    def test_layers_come_in_the_order_the_kernel_numbers_them(self):
+        aki = (NEXT / "kernel/src/aki.rs").read_text()
+        numbers = {name: int(value) for name, value in re.findall(r"const (MOUTH_\w+|EYES_\w+|EXPRESSIONS_FROM): usize = (\d+);", aki)}
+        as_layer = lambda constant: constant.lower().replace("_", "-").replace("half-open", "half")
+        mouths = {as_layer(name.removeprefix("MOUTH_")): number for name, number in numbers.items() if name.startswith("MOUTH_")}
+        self.assertEqual(mouths, {name: index for index, name in enumerate(self.make_assets.MOUTH_LAYERS)})
+        eyes = {as_layer(name.removeprefix("EYES_")): number for name, number in numbers.items() if name.startswith("EYES_") and name != "EYES_WITH_GLASSES"}
+        self.assertEqual(eyes, {name: index for index, name in enumerate(self.make_assets.EYE_LAYERS)})
+        self.assertEqual(numbers["EYES_WITH_GLASSES"], len(self.make_assets.EYE_LAYERS))
+        self.assertEqual(numbers["EXPRESSIONS_FROM"], self.make_assets.USUAL)
+        names = [layer for layer, _, _, _ in self.make_assets.AKI_LAYERS]
+        self.assertEqual(names.index("eyes-open-glasses") - names.index("eyes-open"), numbers["EYES_WITH_GLASSES"])
+
+    def test_only_versions_with_poses_have_them(self):
+        aki = (NEXT / "kernel/src/aki.rs").read_text()
+        poses = dict(re.findall(r"slots: assets::(\w+), extras: (?:true|false), poses: (true|false)", aki))
+        slots = {slot[0]: slot for slot in self.make_assets.SLOTS}
+        for constant, has in poses.items():
+            prefix = constant.lower().replace("_", "-")
+            for pose in self.make_assets.POSE_LAYERS:
+                source = slots[f"{prefix}-pose-{pose}"][1]
+                self.assertEqual(source is not None, has == "true", f"{prefix}-pose-{pose}")
 
     def test_slot_numbers_match_the_kernel(self):
         assets = (NEXT / "kernel/src/assets.rs").read_text()
         numbers = {name: int(value) for name, value in re.findall(r"pub const (\w+): usize = (\d+);", assets)}
         names = [slot[0] for slot in self.make_assets.SLOTS]
-        for constant, name in [("AKI", "aki"), ("AKI_MOUTH", "aki-mouth2"), ("AKI_X2", "aki-x2"), ("AKI_X2_MOUTH", "aki-x2-mouth"), ("AKI_X4", "aki-x4"), ("AKI_X4_MOUTH", "aki-x4-mouth"), ("AKI_ORIGINAL", "aki-original"), ("AKI_ORIGINAL_MOUTH", "aki-original-mouth")]:
-            self.assertEqual(numbers[constant], names.index(name), constant)
+        for constant in ["AKI", "AKI_X2", "AKI_X4", "AKI_ORIGINAL"]:
+            first = names.index(constant.lower().replace("_", "-"))
+            self.assertEqual(numbers[constant], first, constant)
+            self.assertEqual(numbers["MOUTHS"], names.index(f"{names[first]}-mouth-closed") - first)
+            self.assertEqual(numbers["EYES"], names.index(f"{names[first]}-eyes-open") - first)
+            self.assertEqual(numbers["EARS"], names.index(f"{names[first]}-ears") - first)
+            self.assertEqual(numbers["POSES"], names.index(f"{names[first]}-pose-pointing") - first)
+        per_version = 1 + len(self.make_assets.AKI_LAYERS) + len(self.make_assets.POSE_LAYERS)
+        self.assertEqual([numbers["AKI_X2"] - numbers["AKI"], numbers["AKI_X4"] - numbers["AKI_X2"], numbers["AKI_ORIGINAL"] - numbers["AKI_X4"]], [per_version] * 3)
+        self.assertEqual(numbers["VOICE"], len(names), "the voice comes straight after the images")
 
     def test_a_slot_position_reaches_the_dither(self):
         width, height, raw = load("mouth2.png")

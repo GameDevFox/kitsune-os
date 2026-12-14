@@ -1,16 +1,16 @@
 // Real reloads against a throwaway server: nothing here touches the Pi or the live server.
-import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DIST, servePage } from "./serve.mjs";
 const debugPort = process.argv[2];
-const HTML = readFileSync(process.env.PAGE_HTML ?? new URL("../../server/src/video.html", import.meta.url), "utf8");
 let version = "one", pageLoads = 0, versionStatus = 200;
-const site = createServer((request, response) => {
-  if (request.url === "/") { pageLoads++; response.setHeader("Content-Type", "text/html"); response.end(HTML); }
-  else if (request.url === "/version") { response.statusCode = versionStatus; response.end(version); }
-  else { response.statusCode = 503; response.end("no frames here"); }
+const noFrames = (request, response) => { response.statusCode = 503; response.end("no frames here"); };
+const site = await servePage({
+  "/": (request, response) => { pageLoads++; response.setHeader("Content-Type", "text/html"); response.end(readFileSync(join(DIST, "index.html"))); },
+  "/version": (request, response) => { response.statusCode = versionStatus; response.end(version); },
+  "/video": noFrames, "/audio": noFrames, "/mouse": noFrames, "/command": noFrames,
 });
-await new Promise((resolve) => site.listen(0, "127.0.0.1", resolve));
-const url = `http://127.0.0.1:${site.address().port}/`;
+const url = site.url;
 const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json();
 const socket = new WebSocket(targets.find((item) => item.type === "page").webSocketDebuggerUrl);
 await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
@@ -32,17 +32,17 @@ await sleep(WAIT);
 check("no reload while nothing changes", pageLoads === 1, `${pageLoads}`);
 
 await press("+"); await press("+");
-await evaluate("left = -300; top_ = -120; 0");
-const before = await evaluate("[zoom, left, top_]");
+await evaluate("kitsune.setView({ ...kitsune.view(), left: -300, top: -120 }); 0");
+const before = await evaluate("(({ zoom, left, top }) => [zoom, left, top])(kitsune.view())");
 version = "two"; await sleep(WAIT);
 check("a new version reloads", pageLoads === 2, `${pageLoads}`);
-const after = await evaluate("[zoom, left, top_]");
+const after = await evaluate("(({ zoom, left, top }) => [zoom, left, top])(kitsune.view())");
 check("the view survives", JSON.stringify(before) === JSON.stringify(after), `${before} ${after}`);
 await sleep(WAIT);
 check("it reloads once, not repeatedly", pageLoads === 2, `${pageLoads}`);
 
 await press(" ");
-check("paused", await evaluate("paused"));
+check("paused", await evaluate("kitsune.view().paused"));
 version = "three"; await sleep(WAIT);
 check("waits while paused", pageLoads === 2, `${pageLoads}`);
 await press(" "); await sleep(WAIT);
@@ -61,6 +61,9 @@ check("an error isn't a new version", pageLoads === 4, `${pageLoads}`);
 const alive = await evaluate("!!document.getElementById('screen')");
 versionStatus = 200; await sleep(WAIT);
 check("recovers after an error", alive && pageLoads === 5, `${pageLoads}`);
+await press("a");
+version = "six"; await sleep(WAIT);
+check("a locked mode survives a reload", pageLoads === 6 && (await evaluate("kitsune.view().mode")) === "fill", `${pageLoads}`);
 console.log(failures ? `FAILED ${failures}` : "ALL PASS");
 site.close();
 process.exit(failures ? 1 : 0);

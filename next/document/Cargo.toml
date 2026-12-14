@@ -1,0 +1,13 @@
+[package]
+name = "document"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+
+[lib]
+bench = false
+
+[dependencies]
+actions = { path = "../actions" }
+editor = { path = "../editor" }
+gip = { path = "../gip" }

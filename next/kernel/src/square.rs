@@ -2,10 +2,9 @@
 //! Aki's hand and hair, so like the cursor it saves the pixels it covers and puts them
 //! back before moving, rather than painting black behind itself.
 
-use crate::animation::FRAMES_PER_SECOND;
+use crate::scene::FRAMES_PER_SECOND;
 use crate::pictures::{LOGO_CENTER_X, LOGO_CENTER_Y};
 use crate::rainbow;
-use crate::text::TEXT_WIDTH;
 use crate::video::{Color, Framebuffer};
 
 const SIZE: usize = 40;
@@ -22,10 +21,12 @@ const FRACTION_BITS: u32 = 16;
 const TURN_NUMERATOR: i64 = 3;
 const TURN_SHIFT: u32 = 7;
 
-// Never over the text, which would draw under it and be erased when it moved, nor off
-// the top of the screen.
-const _: () = assert!(LOGO_CENTER_X - RADIUS - HALF >= TEXT_WIDTH);
-const _: () = assert!(LOGO_CENTER_Y >= RADIUS + HALF);
+/// How far from the logo's center the square reaches, for things to keep clear of it.
+pub const REACH: usize = RADIUS + HALF;
+
+// Never off the screen's left or top.
+const _: () = assert!(LOGO_CENTER_X >= REACH);
+const _: () = assert!(LOGO_CENTER_Y >= REACH);
 
 /// The Minsky circle algorithm. Using the new `x` to update `y` is what keeps the
 /// orbit closed; using the old one would make it spiral outward.

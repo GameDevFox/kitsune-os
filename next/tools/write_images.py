@@ -24,16 +24,16 @@ NEXT = Path(__file__).resolve().parent.parent
 ASSETS = NEXT / "target/assets.bin"
 COPIER = NEXT / "tools/jtag/experiments/sd_images/experiment.rs"
 # Must match ASSETS_BASE in `board/raspi4/mod.rs`.
-ASSETS_ADDRESS = 0x200000
+ASSETS_ADDRESS = 0x400000
 TCL = ("127.0.0.1", 6666)
 VIEWER = ("127.0.0.1", 8765)
 END = b"\x1a"
 JTAG_TIMEOUT_SECONDS = 300
 COPY_TIMEOUT_SECONDS = 60
 PATCHES = [
-    ("mod animation;\n", "mod animation;\nmod experiment;\n"),
-    ("animation::run(&animation_framebuffer, logo_drawn, &mut assets)",
-     "experiment::run(&animation_framebuffer)"),
+    ("mod scene;\n", "mod scene;\nmod experiment;\n"),
+    ("scene::run(&framebuffer, &mut assets, scene::Which::Title)",
+     "experiment::run(&framebuffer)"),
     ("    let mut assets = assets::Assets::find(board::assets_region(), card::image_area());",
      "    #[allow(unused_mut, unused_variables)] let mut assets: Option<assets::Assets> = None;"),
 ]

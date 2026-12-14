@@ -28,6 +28,20 @@ pub fn restart(ticks: u64) {
     unsafe { asm!("msr cntv_tval_el0, {}", "isb", in(reg) ticks, options(nomem, nostack)) };
 }
 
+/// When the next interrupt is, by `counter`.
+pub fn deadline() -> u64 {
+    let value: u64;
+    // SAFETY: reading CNTV_CVAL_EL0 has no side effects.
+    unsafe { asm!("mrs {}, cntv_cval_el0", out(reg) value, options(nomem, nostack)) };
+    value
+}
+
+/// Moves the next interrupt to `at`, by `counter`.
+pub fn set_deadline(at: u64) {
+    // SAFETY: only sets this core's virtual timer.
+    unsafe { asm!("msr cntv_cval_el0, {}", "isb", in(reg) at, options(nomem, nostack)) };
+}
+
 /// The counter the timer counts down against, which runs at `frequency`, from when the
 /// core started. Its 64 bits last thousands of years at the Pi 4's 54 MHz.
 pub fn counter() -> u64 {

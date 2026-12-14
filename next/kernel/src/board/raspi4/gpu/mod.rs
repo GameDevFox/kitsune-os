@@ -183,9 +183,16 @@ pub struct Vertex {
     pub color: [u8; COLOR_BYTES],
 }
 
+/// Where in RAM the image's top-left pixel goes.
+fn target(framebuffer: &Framebuffer, left: usize, top: usize) -> u32 {
+    (super::physical_address(framebuffer) + top * framebuffer.pitch + left * TOP_LEFT_BYTES_PER_PIXEL) as u32
+}
+
 /// Built lists, ready to draw a set number of vertices at one place on the screen.
 pub struct Scene {
     lists: Lists,
+    left: usize,
+    top: usize,
 }
 
 impl Scene {
@@ -196,8 +203,14 @@ impl Scene {
             return None;
         }
         assert!(left + WIDTH <= framebuffer.width && top + HEIGHT <= framebuffer.height);
-        let target = framebuffer.base - UNCACHED_VIEW + top * framebuffer.pitch + left * TOP_LEFT_BYTES_PER_PIXEL;
-        Some(Self { lists: commands::build(target as u32, framebuffer.pitch as u32, vertex_count) })
+        let target = target(framebuffer, left, top);
+        Some(Self { lists: commands::build(target, framebuffer.pitch as u32, vertex_count), left, top })
+    }
+
+    /// Draws the next frames into `framebuffer`, which must be the same shape as the one
+    /// it was made for, such as the other of the two buffers flipped between.
+    pub fn draw_into(&self, framebuffer: &Framebuffer) {
+        commands::retarget(&self.lists, target(framebuffer, self.left, self.top));
     }
 
     pub fn set_vertex(&self, index: usize, vertex: &Vertex) {

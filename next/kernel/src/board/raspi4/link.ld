@@ -13,13 +13,19 @@ SECTIONS
        `board/raspi4/mod.rs` and `audio.rs`. */
     __device_tree_slot = 0x14000000;
 
+    /* `integrity.rs` watches from here to `__rodata_end`, which nothing should write. */
+    __text_start = .;
     .text : {
         KEEP(*(.text.boot))
         *(.text .text.*)
     }
 
     .rodata : ALIGN(8) {
+        __rodata_start = .;
         *(.rodata .rodata.*)
+        /* Whole words, as the watch sums words. */
+        . = ALIGN(8);
+        __rodata_end = .;
     }
 
     .data : ALIGN(8) {
@@ -35,9 +41,12 @@ SECTIONS
         __bss_end = .;
     }
 
-    /* Images live from 0x200000, in `board/raspi4/mod.rs`, and `cargo pi` replaces
+    /* `KERNEL_FILE_BYTES` in `scripts/card.py`: the file can't grow without the card in a PC. */
+    ASSERT(ADDR(.data) + SIZEOF(.data) - 0x80000 <= 0x200000, "the kernel has outgrown its file on the card")
+
+    /* Images live from 0x400000, in `board/raspi4/mod.rs`, and `cargo pi` replaces
        only what's before them. */
-    ASSERT(. <= 0x200000, "the kernel has grown into the image region")
+    ASSERT(. <= 0x400000, "the kernel has grown into the image region")
 
     /DISCARD/ : {
         *(.comment)

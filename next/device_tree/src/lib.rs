@@ -145,6 +145,34 @@ impl<'a> DeviceTree<'a> {
         let value = self.property(path, name)?;
         (value.len() == CELL_BYTES).then(|| read_u32(value, 0))?
     }
+
+    /// The value of a property of the node whose `phandle` is `handle`, the number other
+    /// nodes use to point at it, as `phy-handle` does.
+    pub fn property_by_phandle(&self, handle: u32, name: &str) -> Option<&'a [u8]> {
+        // A node's properties all come before its children, so a node ends, as far as
+        // its properties go, at the next node to start or end.
+        let mut wanted = None;
+        let mut matched = false;
+        for event in self.walk() {
+            match event {
+                Event::Node { .. } | Event::EndNode { .. } => {
+                    if matched {
+                        return wanted;
+                    }
+                    wanted = None;
+                }
+                Event::Property { name: property, value, .. } => {
+                    if property == "phandle" {
+                        matched = value.len() == CELL_BYTES && read_u32(value, 0) == Some(handle);
+                    }
+                    if property == name {
+                        wanted = Some(value);
+                    }
+                }
+            }
+        }
+        None
+    }
 }
 
 fn names_match(node: &str, part: &str) -> bool {

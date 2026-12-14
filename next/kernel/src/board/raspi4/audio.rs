@@ -6,18 +6,8 @@
 use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};
 
+use super::clock_manager::{self, Clock};
 use super::{microseconds, PERIPHERAL_BASE, UNCACHED_VIEW};
-
-// The clock manager's PWM clock. Its registers aren't in the BCM2711 datasheet; these
-// come from other code, and every write needs the password.
-const CM_PWMCTL: *mut u32 = (PERIPHERAL_BASE + 0x10_10A0) as *mut u32;
-const CM_PWMDIV: *mut u32 = (PERIPHERAL_BASE + 0x10_10A4) as *mut u32;
-const CM_PASSWORD: u32 = 0x5A00_0000;
-const CM_SOURCE_OSCILLATOR: u32 = 1;
-const CM_ENABLE: u32 = 1 << 4;
-const CM_BUSY: u32 = 1 << 7;
-const CM_DIVISOR_SHIFT: u32 = 12;
-const OSCILLATOR_HZ: u32 = 54_000_000;
 
 /// Which function each of GPIO 40 to 49 has, three bits per pin.
 const GPFSEL4: *const u32 = (PERIPHERAL_BASE + 0x20_0010) as *const u32;
@@ -26,7 +16,7 @@ const GPIO_40_41_MASK: u32 = 0o77;
 const GPIO_40_41_PWM: u32 = 0o44;
 /// A small divisor, so that each sample has many clock ticks: more ticks, more levels.
 const CLOCK_DIVISOR: u32 = 2;
-const PWM_CLOCK_HZ: u32 = OSCILLATOR_HZ / CLOCK_DIVISOR;
+const PWM_CLOCK_HZ: u32 = clock_manager::rate(CLOCK_DIVISOR);
 
 const PWM1_BASE: usize = PERIPHERAL_BASE + 0x20_C800;
 const CTL: *mut u32 = PWM1_BASE as *mut u32;
@@ -76,18 +66,12 @@ pub fn available() -> bool {
 
 /// Starts the clock and the PWM, with the FIFO empty.
 fn start() {
-    // SAFETY: these are this board's clock manager and PWM registers, and nothing else
-    // in the kernel uses them.
+    // SAFETY: these are this board's PWM registers, and nothing else in the kernel
+    // uses them.
+    unsafe { write_volatile(CTL, 0) };
+    clock_manager::start(Clock::Pwm, CLOCK_DIVISOR);
+    // SAFETY: as above.
     unsafe {
-        write_volatile(CTL, 0);
-        // The divisor may only change while the clock is stopped and no longer busy.
-        write_volatile(CM_PWMCTL, CM_PASSWORD | CM_SOURCE_OSCILLATOR);
-        while read_volatile(CM_PWMCTL) & CM_BUSY != 0 {}
-        write_volatile(CM_PWMDIV, CM_PASSWORD | CLOCK_DIVISOR << CM_DIVISOR_SHIFT);
-        write_volatile(CM_PWMCTL, CM_PASSWORD | CM_SOURCE_OSCILLATOR | CM_ENABLE);
-        // The PWM's registers can't take writes until its clock runs: before then, they
-        // set its bus error flag.
-        while read_volatile(CM_PWMCTL) & CM_BUSY == 0 {}
         settle();
 
         write_volatile(RNG1, RANGE);
@@ -236,6 +220,6 @@ pub fn stop() {
         write_volatile(DMA_CS, CS_RESET);
         write_volatile(DMAC, 0);
         write_volatile(CTL, 0);
-        write_volatile(CM_PWMCTL, CM_PASSWORD | CM_SOURCE_OSCILLATOR);
     }
+    clock_manager::stop(Clock::Pwm);
 }

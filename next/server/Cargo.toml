@@ -5,5 +5,8 @@ edition = "2021"
 license.workspace = true
 
 [dependencies]
+network = { path = "../network" }
 protocol = { path = "../protocol" }
+serde_json = "1"
+socket2 = "0.5"
 tiny_http = "0.12"

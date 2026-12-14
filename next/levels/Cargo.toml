@@ -1,0 +1,15 @@
+[package]
+name = "levels"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+
+[lib]
+bench = false
+
+[dependencies]
+actions = { path = "../actions" }
+gip = { path = "../gip" }
+den = { path = "../den" }
+registers = { path = "../registers" }
+protocol = { path = "../protocol" }

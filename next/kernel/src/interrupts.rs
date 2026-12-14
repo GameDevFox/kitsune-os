@@ -31,6 +31,11 @@ static HANDLERS: [AtomicUsize; MOST_HANDLERS] = [const { AtomicUsize::new(0) }; 
 /// The timer's counts between ticks.
 static TICK_LENGTH: AtomicUsize = AtomicUsize::new(0);
 static TICKS: AtomicU32 = AtomicU32::new(0);
+
+/// Where the count of ticks is, for the memory viewer's places.
+pub fn ticks_address() -> u64 {
+    TICKS.as_ptr() as u64
+}
 /// Interrupts that arrived with no handler, and were disabled so they couldn't repeat.
 static UNHANDLED: AtomicU32 = AtomicU32::new(0);
 

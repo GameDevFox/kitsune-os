@@ -15,8 +15,10 @@ NEXT = Path(__file__).resolve().parent.parent
 FONT = NEXT / "kernel/src/font-16x30.bin"
 WIDTH, HEIGHT = 1920, 1080
 GLYPH_WIDTH, GLYPH_HEIGHT = 16, 30
-# The part of the screen the kernel uses for text.
-COLUMNS, ROWS = 72, 17
+# The part of the screen the kernel uses for text, as `kernel/src/text.rs` has it: a
+# gutter, where new lines are marked, then the columns.
+GUTTER = 8
+COLUMNS, ROWS = 64, 36
 BYTES_PER_GLYPH = GLYPH_HEIGHT * 2
 FIRST_PRINTABLE, LAST_PRINTABLE = 0x20, 0x7E
 # Halfway between the capture's black and the kernel's text color.
@@ -51,7 +53,7 @@ def capture(server=DEFAULT_SERVER):
 
 
 def read_cell(gray, column, row):
-    left, top = column * GLYPH_WIDTH, row * GLYPH_HEIGHT
+    left, top = GUTTER + column * GLYPH_WIDTH, row * GLYPH_HEIGHT
     bits = 0
     for y in range(top, top + GLYPH_HEIGHT):
         for x in range(left, left + GLYPH_WIDTH):

@@ -291,3 +291,40 @@ fn every_line_is_followed_by_the_callback() {
     write_dts(&tree, &mut text, || calls += 1).unwrap();
     assert_eq!(calls, text.lines().count());
 }
+
+const LINKED: &str = r#"
+/dts-v1/;
+/ {
+    first { reg = <5>; phandle = <1>; inner { reg = <6>; }; };
+    second { phandle = <2>; reg = <7>; };
+    third { reg = <8>; };
+    fourth { phandle = <4>; };
+    user { target = <&{/second}>; };
+};
+"#;
+
+#[test]
+fn a_property_is_found_by_its_nodes_phandle() {
+    let bytes = compile(LINKED);
+    let tree = DeviceTree::new(&bytes).unwrap();
+    assert_eq!(tree.property_by_phandle(1, "reg"), Some(&5u32.to_be_bytes()[..]), "not its child's");
+    assert_eq!(tree.property_by_phandle(2, "reg"), Some(&7u32.to_be_bytes()[..]), "whichever comes first");
+}
+
+#[test]
+fn a_phandle_nothing_has_finds_nothing() {
+    let bytes = compile(LINKED);
+    let tree = DeviceTree::new(&bytes).unwrap();
+    assert_eq!(tree.property_by_phandle(9, "reg"), None);
+    assert_eq!(tree.property_by_phandle(1, "missing"), None);
+    assert_eq!(tree.property_by_phandle(4, "reg"), None, "not the node before's");
+}
+
+#[test]
+fn the_pi_ethernets_phy_is_at_mdio_address_1() {
+    let tree = DeviceTree::new(PI4).unwrap();
+    let path = tree.alias("ethernet0").unwrap();
+    let handle = tree.cell(path, "phy-handle").unwrap();
+    let reg = tree.property_by_phandle(handle, "reg").unwrap();
+    assert_eq!(cells(reg).next(), Some(1));
+}

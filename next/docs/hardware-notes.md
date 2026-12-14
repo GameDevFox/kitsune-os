@@ -42,6 +42,27 @@ Measured through the server, with the kernel echoing each byte it polls: 65,536 
 
 `cargo pi` takes about 0.45 s with no code change and 0.8 s with a recompile, for an 11 KB kernel.
 
+### JTAG, serial and Ethernet compared
+
+Measured 2026-11-08 with `tools/jtag/experiments/transfer_speed.py`, loading the same 126,592-byte kernel image into the upload memory at `0x11000000` each way. Every run was identical to within a few milliseconds.
+
+| Path | Time | Rate | How |
+| --- | --- | --- | --- |
+| JTAG, writing | 0.40 s | 309 KiB/s | OpenOCD's `load_image` at 8 MHz, with the core halted |
+| JTAG, reading back | 0.70 s | 176 KiB/s | `dump_image`, which `cargo pi` does to verify |
+| Ethernet, transfer | 0.004 s | 28.7 MiB/s | `cargo upload scratch` straight to the Pi, since 2026-11-09: 1 MiB took 0.035 s |
+| Ethernet, through the server | 0.512 s | 242 KiB/s | `cargo upload scratch --serial` through `cargo server --network` |
+| Serial | 13.47 s | 9.2 KiB/s | `cargo upload scratch --serial` through `cargo server` |
+
+- **Serial is near its limit:** 115200 baud carries at most 11.25 KiB/s, and packet framing and waiting for each chunk's reply take the rest.
+- **Through the server, Ethernet was held back by the upload protocol, not the link.** Each 240-byte chunk is its own HTTP request to the server, then waits for the kernel's reply to come back through the viewer connection, about 0.97 ms a round trip for 528 chunks.
+- **A transfer straight to the Pi is 120 times faster,** as `network::transfer` describes: 1440-byte chunks, 128 at a time between asks, with only lost ones resent. Three runs of 1 MiB each took 34 ms by the Pi's own count, with nothing resent and the CRC-32 right. The Pi spends that copying chunks and checking the CRC, one bit at a time, so that's where any more speed would come from, not the link.
+- **JTAG halts the kernel to load,** and needs the J-Link, so it's for development. The other two work while the kernel runs.
+- **The whole image region, 5,697,112 bytes, arrived in 190 ms,** with `cargo upload images`, and the kernel copied it in and redrew Aki in 10 ms. A copy whose table pointed the original Aki at the x4 version's data drew the x4 version on key `1`, so what arrives really is what's drawn. Over JTAG, `tools/write_images.py` takes about 18 s for the same, plus writing the card.
+- **The image area past 6 MB was blank too, to 9.5 MB at least,** as the kernel checked before saving the images with the poses, 9,956,952 bytes, which took 3.3 s to write and read back. After a watchdog reboot, a kernel that didn't recognise the card's table drew from the images left in RAM, whose table looked whole, and every one failed to draw, so something during a reboot seems to disturb that RAM. The card comes first, so it doesn't matter, but don't count on images surviving in RAM.
+- **Saving them to the card's image area took 1.06 to 1.7 s,** writing 1 MB a command and reading back, with `cargo upload images --keep`. Images saved that way, with the original Aki's entry pointing at the x4 version, drew the x4 version at startup after a real reboot, and the real ones afterward drew the original again.
+- Writing the card afterwards, which `cargo upload` does and these times leave out, takes about 4 s for this file, so it's now nearly all of an upload's time.
+
 ## OpenOCD on this chip
 
 - `verify_image` always fails, as it needs a checksum routine this target doesn't have. Use `dump_image` and compare the file.
@@ -189,6 +210,30 @@ Measured on 2026-11-05 with `tools/jtag/experiments/stores/run.py`: filling the 
 
 **The spin loop may matter more than any of this.** With the MMU off, it ran at 8 M/s at 600 MHz and 14 M/s at 1,500 MHz, against 300 and 750 M/s with the MMU on. The kernel runs with SCTLR's instruction cache bit clear, so each fetch may be going to memory. The architecture allows the instruction cache on with the MMU off, which would be a one-bit test, not yet tried.
 
+### The clocks the firmware reports
+
+`c` prints every clock the firmware knows, as set (`0x00030002`) and as measured (`0x00030047`). On 2026-11-08, after the kernel raised the CPU:
+
+| Clock | Set | Measured |
+| --- | --- | --- |
+| EMMC | 250 MHz | 250 MHz |
+| UART | 48 MHz | 48.001 MHz |
+| ARM | 1,500 MHz | 1,500.345 MHz |
+| CORE | 200 MHz | 500 MHz |
+| V3D | 500 MHz | 500 MHz |
+| H264, ISP | 250 MHz | 0 |
+| SDRAM | 400 MHz | 0 |
+| PIXEL | 0 | 81 MHz |
+| PWM | stopped | stopped |
+| HEVC | 250 MHz | 500 MHz |
+| EMMC2 | 100 MHz | 99.997 MHz |
+| M2MC | 0 | 150.002 MHz |
+| PIXEL_BVB, VEC, DISP | stopped | stopped |
+
+- **The set rate isn't always the real one.** CORE says 200 MHz while running at 500, raised with the CPU as above. PIXEL and M2MC say 0 while running.
+- **A measured 0 means the firmware can't see it,** or it's gated: H264, ISP and SDRAM.
+- **The firmware doesn't know about clocks the kernel sets itself.** Its PWM clock reads stopped while sound plays, as `clock_manager.rs` runs that one directly.
+
 ### How long drawing Aki takes
 
 Measured on 2026-11-05 with `tools/jtag/experiments/draw/run.py`, on the real Pi, with the MMU off as in the real kernel: median of 5 draws of her body and mouth onto a cleared screen, going low, high, then low again, where both low phases agreed to within 1 ms.
@@ -241,9 +286,11 @@ Decoding measured by drawing past the screen's right edge, which does all of the
 
 ### Stale code after `cargo pi`
 
-**With the instruction cache on, `cargo pi` runs the previous kernel's code unless the caches are cleaned first.** JTAG writes go straight to RAM, without the caches noticing. `tools/jtag/experiments/stale/run.py` loads two kernels that differ by one number in their code, back and forth. With the cleaning at the start of `boot.s`, all 6 loads printed the right number. Without it, all 3 switches to the other kernel printed the previous number, and the kernel crashed when old and new code got mixed.
+**With the instruction cache on, `cargo pi` runs the previous kernel's code unless the caches are cleaned first.** JTAG writes go through core 0's data cache but not its instruction cache, which keeps the old code. `tools/jtag/experiments/stale/run.py` loads two kernels that differ by one number in their code, back and forth. With the cleaning at the start of `boot.s`, all 6 loads printed the right number. Without it, all 3 switches to the other kernel printed the previous number, and the kernel crashed when old and new code got mixed.
 
 The cleaning flushes the kernel's memory with `dc civac`, for L2's sake, then uses `ic iallu`. It reads no literals, as a stale copy would look for them in the wrong place. A stale copy of it still works, as any version clears the same memory, but a kernel without it can't protect the next one: loads after a kernel built without the cleaning printed nothing at all until a reboot. We didn't test whether L2 really holds stale code, or whether `ic iallu` alone would do.
+
+**OpenOCD's writes land in the data cache, not RAM.** On 2026-12-08 an `mww` to a word of `.rodata`, with core 0 halted, showed to the CPU at once while RAM kept the old value, as `integrity.rs` reported, and `mww` through the uncached view at `0x40000000` up changed RAM only. `load_image` writes the same way. So a load can't be overwritten by the old kernel's dirty lines, as they're overwritten in the cache first, which `tools/jtag/experiments/dirty/run.py` found: 14 loads, none changed.
 
 `boot.s` also turns the MMU and data cache off first, as zeroing `.bss` erases the page tables, then cleans every data cache by set and way, as dirty lines from the old kernel could overwrite the new one when evicted. Results with the data cache on:
 
@@ -278,6 +325,10 @@ Key `5` spins a 400x400 cube in `kernel/src/cube.rs`, with fixed-point math, dra
 | GPU, with the CPU only transforming 36 vertices | 229 us |
 
 These are each frame's whole cost, over 546 and 594 frames. There's no vsync, so tearing is possible. A longer run of the GPU cube, 14,418 frames over 4 minutes at 60 per second, gave the same 229 us with no timeouts.
+
+## Stepping clears the exclusive monitor
+
+Measured on 2026-12-13: `ldxr x1, [x0]` then `stxr w2, x1, [x0]` stores, with w2 = 0, at full speed in Den, but stepped one instruction at a time the `stxr` always fails, with w2 = 1. Each step is an exception and a return from it, and on the A72 one of them clears the exclusive monitor. So an atomic retry loop never ends under single step, as is known from GDB, which steps over such a sequence whole. Den carries out exclusive loads and stores itself when stepping, with its own monitor: `den/src/exclusive.rs`.
 
 ## Interrupts
 
@@ -374,7 +425,52 @@ Flipping:
 - **Virtual offset,** tag `0x00048009`, is how the legacy framebuffer driver pans. It sends the whole configuration again each time, including `ALLOCATE`, rather than just the offset. Nothing there says when the offset takes effect.
 - **Changing the buffer pointer takes effect mid-frame in native vc4.** `vc4_plane_async_set_fb` says it applies "immediately (well, once the FIFO needs refilling)". That's for programming the HVS directly, a different path from the firmware's virtual offset.
 
-The vc4 drivers program the HVS directly, which the firmware otherwise owns on our setup, so treat those registers as read-only.
+The vc4 drivers program the HVS directly, which the firmware otherwise owns on our setup. Treat its registers as read-only apart from switching display lists, as below, which the user agreed to on 2026-12-08.
+
+### The firmware's display list
+
+Read over JTAG on 2026-12-08, after Linux's full KMS driver turned out to double-buffer by writing the HVS itself: it builds a display list, points `SCALER_DISPLISTX` at it, and the HVS switches lists at the start of the next frame, which `SCALER_DISPLACTX` then shows (`vc4_hvs.c`, `vc4_crtc_handle_page_flip` in `vc4_crtc.c`). Vertical blank comes from the pixel valve's `PV_INT_VFP_START` interrupt.
+
+- Only channel 1 runs: `SCALER_DISPCTRL1` (`0xFE400050`) reads `0x87800438`, enabled at 1920x1080. `SCALER_DISPLIST1` (`0xFE400024`) and `SCALER_DISPLACT1` (`0xFE400034`) both hold `0x994`.
+- **On the Pi 4 the lists start at `0x4000` from the HVS (`SCALER5_DLIST_START`), not `0x2000`,** so the list is at `0xFE406650`. At `0x2000` there's a table of coefficients.
+- It's one plane of 8 words, then `0x80000000` to end the list: `4800d807` (control: valid, 8 words), `00000000` (x and y), `4000fff0` (opaque), `04380780` (1080 by 1920), `01390000`, **`fe3cf000` (the framebuffer, which the kernel sees at `0x7e3cf000`)**, `fe61bc00`, `00001e00` (the pitch, 7,680 bytes). Words 4 and 6 are context the HVS writes as it scans; Linux starts them at `0xc0c0c0c0` (`vc4_plane.c`), and the firmware at `0abcdef0` and `0abcdef1`.
+- **The firmware keeps five list slots, `0x330` words apart, from word 4:** `0x4`, `0x334`, `0x664`, `0x994` and `0xcc4`, each ending in `0x80000000`, and writes a changed list into the next slot. The rest of the 4,096 words held leftover data. Words `0xff4` to `0xfff`, past the last slot, are never used by it.
+- **A new framebuffer from the mailbox shows up in the list about 290 ms after the call returns,** so anything that reads the list must wait until its pointer word holds the new buffer.
+
+### Flipping display lists ourselves
+
+**It works: tear-free, every frame, with HDMI staying up.** Tested on 2026-12-08 with `tools/jtag/experiments/hvs_flip/run.py`, from a clean reboot. The kernel asked for a double-height framebuffer, painted the top half blue and the bottom red, copied the firmware's list to word `0xff4` with the pointer moved to the red half and both context words set to `0xc0c0c0c0`, and flipped by writing that list's word to `SCALER_DISPLIST1`, or the firmware's back.
+
+| Test | Result |
+| --- | --- |
+| Twice a second, 15 s, 30 flips | Clean alternating blue and red runs in the capture |
+| Every frame, written at line 540, mid-frame, 40 s, 1,202 flips | **828 captured frames, all whole: 413 blue, 415 red, none torn, no lost signal** |
+| When each flip took, by `SCALER_DISPLACT1` | **Always at line 0**, the start of the next frame, within 16,667 us. None late |
+| The firmware's list, and `SCALER_DISPLIST1` between flips | Untouched, apart from the context words |
+
+The kernel does this in `display.rs` since then, and the `c` checks flip 20 times: on a real boot, every flip took by line 0 of the next frame, within 16,667 us.
+
+### The frame loop flips
+
+Since 2026-12-08 every frame of the animation draws on the hidden buffer and flips to it (`kernel/src/display.rs`). `put_row` and `fill_rect` note what they draw, and after the flip has taken, those areas are copied into the buffer now hidden, so the next frame starts from what's shown. The console's text is drawn at any time rather than a frame at a time, so it writes both buffers, and the GPU cube is pointed at the hidden buffer before each frame. A frame that drew something waits for its flip, which keeps it in time with the display; one that drew nothing waits for the 60 Hz timer.
+
+- **After a `cargo pi`, the firmware puts its own list back once,** in another of its slots, after the kernel has already flipped: on one run from `0x994` to `0x664`. The kernel then counts the first buffer as shown and makes its lists again on the next frame. Without that, it went on expecting its own list and copied every frame instead of flipping, 1,176 in a row. From a real boot it didn't happen at all.
+- **A slide frame draws on about 3,200 KB,** and copying it across after the flip took at most 2.75 ms, so with drawing's 11 ms a frame fits in its 16.7 ms.
+- **The `c` checks must not copy a whole screen between the buffers any more:** the hidden one holds what's been drawn since the last flip, such as the cursor and square erased for a command, and copying over it brought old squares back, which stayed.
+
+### Drawing through the cache
+
+For flipping, whatever a frame changed has to be copied from the buffer just shown to the other, and copying uncached is slow, as reading uncached memory is. Measured on 2026-12-08 with the `c` checks, on a 1920x1080 screen of 8,100 KB:
+
+| | Uncached | Through the cache |
+| --- | --- | --- |
+| Fill | 3.1 ms, 2,673 MB/s | 3.4 ms with writing it out to RAM (`dc cvac`, 0.35 ms), 2,441 MB/s |
+| Copy | 29.7 ms, 279 MB/s | 4.0 ms with writing it out, 2,055 MB/s, and checked to have reached RAM |
+| Copy, reading through the cache and writing uncached | | 4.1 ms with dropping the cache's copy first (`dc civac`, 0.35 ms), 2,046 MB/s |
+
+**But drawing through the cache made Aki's slide about four times slower:** its longest frame went from 8 to 13 ms uncached to 44 ms, writing each row out after. She's drawn a pixel at a time, skipping the transparent ones, so most cache lines are only partly written and have to be read from RAM first, the slow path; a fill writes whole lines in order, which the A72 streams straight to RAM, so it hid that. So drawing stays uncached, and only reading goes through the cache, after dropping whatever it holds of the area. As nothing writes the screen through the cache, nothing in it can be newer than RAM, so dropping it loses nothing.
+
+Written mid-frame, a pointer that took at once would have left a seam in every frame, so the capture's lack of one agrees with the line-0 measurement. The first run copied the firmware's list before it had caught up with the new framebuffer, and so flipped between two stale pictures; the HVS side behaved the same.
 
 ## Reading the SD card
 
@@ -423,6 +519,8 @@ The 1 MB read back correctly, and the area was restored and checked. The very fi
 
 `card::overwrite` replaces a file's contents through the `fat` crate, and only for the files in its `WRITABLE_FILES`. `tools/jtag/experiments/sd_overwrite/run.py`, on 2026-11-06, wrote 300 KB to the 512 KB `update-test.bin` on the real card and read all of it back in 4,036 ms, with `kitsune.img` and `config.txt` refused. After a watchdog reboot, a separate kernel found the same contents. A watchdog reboot leaves the card powered, so a power cycle hasn't tested this yet, and neither has reading the file on a PC.
 
+**Since 2026-11-09 it writes and reads back in runs,** with CMD25 and CMD18, up to 64 KB at once, and keeps the FAT block it last read while following a file's clusters, rather than reading it again for each. Overwriting the 512 KB `update-test.bin` went from 3.9 s to 0.65 to 0.71 s, and `kitsune-try.img` took 0.51 s. **The files are scattered:** timing each command showed `update-test.bin`'s 1,024 blocks went in 129 writes and `kitsune-try.img`'s in 127, about one 4 KB cluster each, as their clusters aren't next to each other on the card. A write that small costs the card about 4 ms, so that, not the code, is the limit now. Most of the time is writing: 543 ms of it, against 149 ms reading back and 19 ms finding the file.
+
 ### Uploads over serial
 
 Tested on 2026-11-06 on `update-test.bin`, with a 72 KB file: 7.7 s to send, about 9 KB/s, and 12 s in all with the write and read back. With every 5th chunk damaged it took 49 s, with 74 resends, and with every 7th dropped 37 s, with 49, each ending correct. A 600 KB file was refused, and a wrong CRC left the kernel saying it hadn't touched the card, which still needs checking on a PC. The animation stops during an upload, as serial's FIFO overflows in about 3 ms at this rate.
@@ -439,9 +537,11 @@ The self-reboots gave no crashes in 8 tries. That's more evidence against JTAG's
 
 ### What else is on the card
 
-**The card holds old data outside its partition table, so don't assume free space is blank.** Its one partition ends at block 532480, 260 MiB in, of a 7.97 GB card. Starting at exactly that block there's an old filesystem from a previous use of the card, with no partition entry. Other spots hold scattered old data too, such as a run of `0xFF` at 2, 4 and 6 GiB, and something signed `LPKSHHRH` at 3 GiB, 4 MiB in, which we haven't identified.
+**The card holds old data outside its partition table, so don't assume free space is blank.** Since 2026-12-01 it's a 32 GB card, reused from an old Linux install: its one partition is 256 MiB of FAT32 at block 8192, like the card before it, and past that the old install's data is still there, unpartitioned. Only the 12 MB image area at 5 GiB, block 10485760, was written, with the images and then zeros. That block came from the first card, whose survey of 6 MB at each whole GiB from 2 to 7 found only 5 and 7 GiB blank, and it stays put since the kernel hardcodes it.
 
-A survey of 6 MB at each whole GiB from 2 to 7 found only 5 and 7 GiB blank, so images went at 5 GiB, block 10485760.
+**Since 2026-12-08 the card has a second partition, TaigaFS's,** type `0x7F`, 30,990,336 blocks from block 31,531,008 to the card's end, at 62,521,344 blocks. Its table before, bytes 446 to 511 of block 0: `00 00 01 04 0c 3f 60 03 00 20 00 00 00 00 08 00`, then zeros, then `55 aa`; zeroing bytes 462 to 477 puts it back. The firmware boots as before with it there. The images now live in it, so the raw image area is only a fallback for a card without it.
+
+**The boot filesystem needs at least 65,525 clusters.** FAT's type comes from its cluster count, not its header. With 4 KB clusters, 256 MiB has about 65,400, which Linux mounted happily as FAT32, but the firmware hung on its rainbow splash, never reaching `enable_jtag_gpio`. 2 KB clusters, 130,554 of them, boot. The kernel's `fat` crate reads the cluster size from the header, so it's indifferent.
 
 ### Loading images from raw blocks
 
@@ -513,6 +613,151 @@ Longer or mixed sounds need a looping buffer that the kernel keeps topping up.
 
 **The capture card has an audio input too,** so HDMI audio could be checked from this PC the same way.
 
+## Ethernet
+
+Since 2026-11-08, the console runs over Ethernet as well as serial, as UDP, broadcast until a host asks for it: see "How the console works" in `design.md`. The first step, a single broadcast, worked on the first try, from `cargo pi` and after a real boot.
+
+- **The controller is a GENET v5** at `0xFD580000`: the tree's `/scb` bus puts its `0x7D580000` there. Broadcom publishes nothing on it, so `board/raspi4/ethernet/` follows U-Boot's `drivers/net/bcmgenet.c`, a polling driver of about 700 lines written for the Pi 4, and Linux's `bcmgenet.c` where they differ.
+- **Its DMA sees RAM at the CPU's addresses,** as `/scb`'s `dma-ranges` map it one to one. That's unlike the older DMA engine the sound uses, which sees RAM at `0xC0000000`. A frame to send is written through the uncached view at `0x14100000`, just past the device tree slot, and received ones arrive in 256 buffers of 2 KB from `0x14200000`, read through it too.
+- **Its 256 descriptors each way are registers,** receive at `+0x2000` and transmit at `+0x4000`, not structures in RAM. All go to the default queue, 16. The index the DMA moves can't be reset, so the kernel's side starts from wherever the last run left it. The two directions swap some register offsets: the producer index is at `+0x08` of the queue's registers for receiving, and the consumer index for sending.
+- **Received frames start 2 bytes into their buffer,** as `RBUF_ALIGN_2B` asks, and their length counts those 2 bytes. Broadcasts arrived without touching the MAC's address filter, which U-Boot leaves alone too. About 16 frames of other traffic arrived in a few seconds of normal use, which the kernel counts and drops.
+- **The MAC address comes from the tree,** where the firmware writes it into `local-mac-address`: on this Pi, one beginning `dc:a6:32`, the Raspberry Pi Foundation's prefix. The PHY is at MDIO address 1, which the tree gives through `phy-handle`, and its ID reads `0x600d84a2`, a BCM54213PE.
+- **The PHY needs nothing written.** It negotiates from power-on, and had a link at 1000 Mbit/s full duplex whenever the kernel looked, so the kernel only waits for one and reads what was agreed. The tree's `rgmii-rxid` asks for receive delays in the PHY, and its defaults worked as they are.
+- **Restarting negotiation drops the link for 3.9 s, and the router then drops frames for about 3 s more.** In a test that restarted it and then sent a numbered hello every second, numbers 0 to 2 were lost, and from 3 on every one arrived. So anything that brings the link up should wait before relying on it.
+- **The link stays up through a watchdog reboot,** so a real boot's log after `Ethernet:` all arrived, none lost to the router's wait. The log before that only goes to serial.
+- **This PC hears each broadcast twice:** it's on the network by cable (`enp38s0`) and Wi-Fi (`wlo1`), and the router sends a broadcast to both. The Wi-Fi copy is sometimes missing, as Wi-Fi doesn't resend broadcasts. So each datagram of output carries a boot number and a sequence number, which drop the copy and show anything lost.
+- **The router hands out addresses by DHCP:** the Pi got `192.168.50.41` from `192.168.50.1`, for 24 hours, with mask `255.255.255.0` and `192.168.50.1` as the router, and the same again after a real boot. The router only answers a discover that asks for a broadcast reply, as the kernel's does, in broadcasts. `dnsmasq` in the test waits about 3 s before offering, as it pings the address first.
+- **It answers ARP and pings at that address,** since 2026-11-09. From this PC, `ping 192.168.50.41` took 0.04 ms a round trip, and 0.15 ms at the largest size, `-s 1472`, with none lost, and the kernel's count of what it answered matched: 8 pings and the 1 ARP request Linux sent first. Frames to the Pi's own MAC arrived with nothing set in the MAC's filter, as broadcasts did.
+- **Once greeted, the console's output arrives once, not twice:** in a run of the `c` checks, each of 29 datagrams arrived here exactly once, from `192.168.50.41`, as a frame to the cable's MAC doesn't reach the Wi-Fi. After a real boot, the server heard the new boot's broadcasts and greeted it again by itself.
+- **Uploads are 27 times faster over the network.** `cargo upload scratch` sent 126,592 bytes in 0.5 s, against 13.5 s over serial, with no resends either way. Writing and reading back the card takes about 4 s on top, either way.
+- **Before it has an address, the sender is `0.0.0.0`, to `255.255.255.255`,** as a DHCP request is, so the Pi needs no address. Linux delivers these to an ordinary UDP socket, so watching needs no root. This PC has no `tcpdump`.
+
+## PCIe and the USB chip
+
+The USB-A ports belong to a VL805 xHCI chip, which sits on PCIe behind the bridge at `0xFD500000` (the device tree's `pcie@7d500000`). Offsets and bits are from Linux's `drivers/pci/controller/pcie-brcmstb.c`. The Pi 4's tree gives the bridge no reset controllers or clocks, so Linux takes the plain register path, and so can we.
+
+**The firmware leaves the bridge off.** `RGR1_SW_INIT_1` (`0x9210`) read `3` after a boot from the card: bit 1 holds the bridge in reset, and bit 0 holds PERST#, the USB chip's reset. The bootloader brings USB up to look for boot devices, and shuts it down again. Don't read the rest of the block while bit 1 is set.
+
+**`tools/jtag/experiments/pcie/bringup.py` brings the link up and reads the chip's ID, `0x34831106` (VIA `0x1106`, VL805 `0x3483`),** on 2026-12-01, with core 0 halted and the kernel carrying on afterwards. Its steps, from Linux's `brcm_pcie_setup` and `brcm_pcie_start_link`:
+
+1. Release the bridge, keeping PERST#: `0x9210` = 1.
+2. Power the SerDes: clear bit 27 of `HARD_DEBUG` (`0x4204`), which read `0x08200000`.
+3. `MISC_CTRL` (`0x4008`) = `0x3480`: bus access, unsupported-request reads, both RCB modes, 128-byte bursts. **Unsupported-request reads matter:** without them, a config read nothing answers aborts, rather than giving all ones.
+4. Clear the CLKREQ bits of `HARD_DEBUG`, release PERST# (`0x9210` = 0), wait 100 ms, and poll `PCIE_STATUS` (`0x4068`) for bits 4 and 5, PHY link up and data link active. It read `0xb0` at 109 ms, bit 7 being root complex mode.
+5. **Set the root complex's bus numbers**, at `0x18` in its own config space, to primary 0, secondary 1, subordinate 1 (`0x00010100`). Linux's generic scan does this, not the Broadcom driver. Without it, the link was up but the chip read as `ffffffff`: nothing routes a request for bus 1.
+6. Write `bus << 20 | device << 15 | function << 12` to the config index (`0x9000`), here `0x100000`, and read the config data window (`0x8000`).
+
+The root complex's own config space is at the start of the block: it reads `0x271114e4` (Broadcom `0x14e4`, `0x2711`), class `060400`, and `MISC_REVISION` is `0x304`. Not done yet: the outbound memory window, which is where the chip's registers will appear, at CPU `0x6_0000_0000` per the tree's `ranges`, which the kernel doesn't map; inbound windows for DMA; and spread-spectrum clocking, which the tree asks for.
+
+**The kernel does the same, in `board/raspi4/pcie.rs`, as a check that `c` runs,** since 2026-12-01, as the link costs 100 ms. After a real boot from the card, it printed `link up in 100 ms, root complex 14e4:2711, and bus 1 has 1106:3483, class 0c0330, an xHCI USB controller`, and the same on a second run. Each run starts from reset, so repeating it is safe.
+
+**The USB chip's firmware request is handled.** After each reset, Linux's `reset-raspberrypi.c` sends mailbox tag `0x00030058` with the chip's config address, `0x100000`, and waits up to 1 ms; its comment says the chip loads its firmware from its own EEPROM if it has one, and otherwise the GPU loads it. The check does the same, in `notify_xhci_reset`, and the firmware set the tag's handled bit, 31 of its response word, on 2026-12-01. A made-up tag got the message's overall success with that bit clear, so check the bit. Whether this board needed it shows only once the controller's registers are read.
+
+**The USB controller's registers read, since 2026-12-01.** Its first BAR is 64-bit and 4 KB, put at PCIe `0xC000_0000`, which window 0 maps from CPU `0x6_0000_0000`: `0x400c` = `0xC0000000`, `0x4070` = `0x3FF00000` (base and limit in megabytes, low 12 bits each) and `0x4080` = `0x4084` = 6 (the high bits). As Linux's generic PCI code does, the root complex's memory window, `0x20` in its config space, has to cover the BAR, with memory space and bus mastering on in its command register: **without them every read gave `0xdeaddead`**. The chip's own command register needs memory space too. The check printed version 1.00, 32 slots, 4 interrupters and 5 ports, halted and ready, with port 1 connected at high speed and ports 2 to 5 powered and empty. Port 1 should be the hub inside the VL805 that all USB 2 devices are behind, so two keyboard dongles in the USB ports didn't show on the controller's own ports.
+
+**Resetting the controller takes about 134 us,** as Linux's `xhci_reset` does it: only while halted, set `HCRST` in `USBCMD`, then wait for it to clear and for `USBSTS`'s controller-not-ready bit to clear. Afterwards port 1 reads `0x400202e1`: connected, not enabled, link state 7 (polling), connect change set, and bit 30, not removable, as a hub on the board would be. Its speed reads 0 until the port itself is reset, which is what enables a USB 2 port. The bootloader's screen shows the same value, `USB2[1] 400202e1 connected`, after its own reset. Before ours, the port read `0x40200e03`, enabled at high speed, as the bootloader left it. `USBSTS` reads `0x11`: halted, with port change detected.
+
+**The controller runs and answers commands over DMA, since 2026-12-01.** `xhci/rings.rs` sets it up as the spec's section 4.2 lays out, in 1 MB of RAM at `0x1440_0000` reached through the uncached view: 32 slots, the device context array, the 31 scratchpad pages of 4 KB it asks for, a command ring and an event ring of one 4 KB segment each, every segment followed by 4 KB of nothing for the VL805's overfetch. Started, it reported port 1's pending connect change as an event, and a No Op command completed with code 1, success, 26 ms after the doorbell the first time and 4.9 ms the second. It needed three things on the PCIe side, each seen failing:
+
+- **Bus mastering in the USB chip's own command register,** as Linux's `pci_set_master` does. Without it the controller started and ran, but no event ever arrived.
+- **The inbound window,** BAR2 at `0x4034`, as Linux's `set_inbound_win_registers` does for the BCM2711: the PCIe address in the high bits and log2 of the size minus 15 in the low 5, here 17 for 4 GB, with BAR1 and BAR3 zeroed and `MISC_CTRL`'s SCB0 size, bits 31 to 27, set to the same 17. Without it the controller never started running: halted with a host system error, `USBSTS` `0x15`, as it reaches into RAM when it starts.
+- **The window from the live device tree.** The firmware edits the bridge's `dma-ranges` at boot. The `.dtb` file on the card says PCIe 0 is RAM 0, and the copy in `kernel/dts` says `0x4_0000_0000`; the tree the kernel is handed says `0x4_0000_0000`, for 3 GB. So DMA addresses are above 4 GB, which the controller allows, as `HCCPARAMS1` bit 0 says it takes 64-bit addresses.
+
+**Reset ports only with the controller running,** as Linux does. A reset while it's halted works as far as `PORTSC` shows, taking 10 ms and leaving port 1 at `0x40020e03`, enabled, link in U0, high speed, but a halted controller sends no start-of-frame packets, so the device suspends after 3 ms of silence. Address Device then failed with completion code 19, Context State Error, after 608 ms, with every context correct in memory. Reset after the run bit, it answered in 260 us. **Write `PORTSC` from its neutral value**, the read-only and read-write bits as read and the rest zero, as Linux's `xhci_port_state_to_neutral` does, plus the bit wanted. Its enable bit and change bits clear when written with a 1, so clearing the reset's change bit by writing back what was read disabled the port again, `0x40000ee1`, and lost the connect change too.
+
+**The hub inside the VL805 has an address and answers control transfers, since 2026-12-01.** `xhci/slots.rs` does what Linux's `xhci_setup_device` does: Enable Slot, answered in about 20 us, then an output context in the context array and an input context adding the slot and endpoint 0, with contexts of 32 bytes as `HCCPARAMS1` bit 2 is clear, then Address Device. A control transfer on endpoint 0 holds its setup TRB back with the wrong cycle bit until the data and status TRBs are written, as Linux's `giveback_first_trb` does. The device descriptor read `2109:3431`, VIA Labs' USB 2.0 hub, USB 2.10, class 9, protocol 1, a single transaction translator, release 4.21, 64-byte packets on endpoint 0, one configuration.
+
+**The hub's ports, with the two keyboard dongles in, since 2026-12-01.** `xhci/hub.rs` uses USB 2.0 chapter 11's requests on endpoint 0, with no status-change endpoint yet: SET_CONFIGURATION with the configuration descriptor's value, 1; the hub descriptor, class request `0xA0` with type `0x29`, which says 4 ports, characteristics `0x00E0` (ganged power, a transaction translator think time of 3, port indicators), and power good 100 ms after switching on; SET_FEATURE(PORT_POWER) on each port, then that 100 ms and USB's 100 ms debounce; GET_STATUS on each port; and SET_FEATURE(PORT_RESET) on the connected ones, waiting for the reset change, then clearing it and the connection change. Ports 1 and 3 had something connected, and after the reset read `0x0103`, enabled at full speed; 2 and 4 read `0x0100`, powered and empty.
+
+**The dongles behind the hub have addresses, since 2026-12-01.** First the controller is told the device on port 1 is a hub, as Linux's `xhci_update_hub_device` does: Configure Endpoint, answered in 108 us, with an input context adding only the slot, copied from the output context, with the hub bit (word 0 bit 26), 4 ports (word 1 bits 31 to 24), think time 3 from the hub descriptor's characteristics (word 2 bits 17 and 16), a single translator, as the hub's protocol is 1, and the state word zeroed. A full-speed device behind it then gets a slot context with the hub port as its route string, speed 1, root port 1, and the hub's slot and port as its transaction translator (word 2), and endpoint 0 at 8 bytes, until the device descriptor's first 8 bytes say otherwise, when Evaluate Context changes it, as Linux's `xhci_check_maxpacket` does. Both dongles have a boot keyboard and a boot mouse interface, each with an interrupt IN endpoint:
+
+| Hub port | Device | Endpoint 0 | Boot keyboard | Boot mouse | Other |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `1997:2433`, USB 1.10 | 32 bytes | interface 0, endpoint 1, 32 bytes, every 8 ms | interface 1, endpoint 2, 32 bytes, every 1 ms | |
+| 3 | `046d:c52b`, Logitech Unifying Receiver, USB 2.00 | 8 bytes | interface 0, endpoint 1, 8 bytes, every 8 ms | interface 1, endpoint 2, 8 bytes, every 2 ms | interface 2, HID without boot protocol, endpoint 3: Logitech's own channel |
+
+**Keys and touchpad movement arrive from the Logitech dongle, since 2026-12-01.** `xhci/hid.rs` sends SET_PROTOCOL(boot) and SET_IDLE(0) to each boot interface, then `xhci/endpoints.rs` adds both interrupt IN endpoints in one Configure Endpoint, answered in about 250 us: endpoint type 7, the interval as an exponent of 125 us, `log2(bInterval * 8)` clamped to 3 to 10 for full speed as Linux's `xhci_parse_frame_interval` does, and the packet size as both the largest payload per interval and the average TRB length. One Normal TRB into a buffer, interrupting on completion and on a short packet, is kept queued on each; its transfer event gives the length from the residue in its status word. Typed letters, Shift, digits, Space, Enter and Backspace came through from both dongles, and touchpad movement every few milliseconds while moving. A key pressed before the listening starts, about 2 s after the checks begin, is lost, as the keyboard is only asked once a transfer is queued.
+
+**The `1997:2433` dongle accepts SET_PROTOCOL(boot), and even answers GET_PROTOCOL with 0, but goes on sending its report-protocol mouse reports:** `[01, buttons, X, Y, wheel, 0, 0, 0]`, 8 bytes, report 1 of its descriptor, which also has a report 2 (system control) and 3 (consumer control) on the same endpoint. Read as boot reports, the report number looked like button 1 held, and X like Y. The Logitech does switch, and sends `[buttons, X, Y, wheel]`, though its descriptor numbers its mouse report 2 with 12-bit X and Y, so a descriptor alone can't say which a device is sending. So mice are left in report protocol, SET_PROTOCOL(1), and read by their report descriptor, as Linux's `usbhid` does, through the `hid_report` crate. Linux's boot-only `usbmouse` driver would misread this dongle the same way. Keyboards stay in boot protocol: both obey it.
+
+**Typing reaches the console, and the touchpads move the cursor, since 2026-12-02.** The controller now stays running after the checks, and `usb.rs` polls it each pass of the main loop's wait between frames. Running the checks again stops it first, as they reset the bridge and reuse its memory, and it came back cleanly. A report can arrive while setup waits for another device's command: once, the Logitech's arrived during the hub's next port, and was printed and dropped, which left that endpoint never asked for another. Events that arrive during a wait are now kept for the next poll, in `xhci/set_aside.rs`. Later the same day it moved to boot, before the kernel says it's ready, and worked from a real boot off the card: ready went from 242 ms to 951 ms, of which the PCIe link is 100 ms.
+
+**A port's reset is followed by 50 ms for the device to recover,** as USB 2.0 asks for 10 ms (TRSTRCY) and Linux's `hub_port_reset` waits 50; before 2026-12-08 nothing waited. Ready went from about 900 ms to 1171 ms, as each connected port waits. It was added when the Xbox Series controller (`045e:0b12`, on hub port 4) failed Address Device with completion code 4, a transaction error, and was then addressed on six boots in a row. **That doesn't show the wait was the cause:** the user turned the controller on with its Xbox button during those boots. Later the same day, with the wait in place and the controller presumably off again, it failed the same way, so **a switched-off Xbox controller fails Address Device with a transaction error,** and can't be found until it's turned on. Untested: whether it's found without the wait once on.
+
+**A reboot switches the controller off**, as the Pi's USB power drops: it rumbles when power returns, and is off again by the time the kernel looks, about a second later, too soon for anyone to press its button. Checked 2026-12-08. **Pressing its button then sets the hub port's connection-change bit,** so the kernel now watches a hub's empty and unanswering ports once a second (`kernel/src/xhci/hub_ports.rs`) and starts what changes. On the first test, one change also came about a second after boot with nobody pressing, and that try failed the same way; the press after it was addressed and started.
+
+**It sends nothing until its audio interface is set to alternate setting 0,** as `xpad` does with SET_INTERFACE on interface 1 before its power-on packet. Without it, on real boots, it was configured and sent the power-on packet and never sent a byte back; it had only woken after `cargo pi`, keeping state from an earlier run. With it, the first packet is its status, command 0x03.
+
+**If the power-on comes before it's ready, it announces itself and blinks forever,** sending command 0x02 and nothing after, as on 2026-12-08 when it was started about a second after boot with nobody pressing. Its light blinks until a host wakes it, and goes solid once one has. The kernel now answers an announce with another power-on, which it then answered with its status, and its light went solid.
+
+**Switched on during boot, it can be connected but not answering,** seen 2026-12-08 with the button pressed after the power-on rumble and before the Title screen: Address Device failed with code 4 at boot, as for a switched-off one. On one boot it then dropped off its port about a second after the kernel was ready, came back, and was addressed and woke; on an earlier one the port reported a change with no drop, and that retry failed the same way, and nothing more happened. So the watcher now also retries a connected port that hasn't answered, every 2 s, 5 times, without waiting for a change, and a failed Address Device gives its slot back with Disable Slot, which answered in 49 us and whose slot the next try reused. The retries keep their memory, about 10 KB each, as USB's never comes back. Not yet seen: a retry without a change succeeding.
+
+**On other boots it was addressed and set up, and then said nothing at all,** blinking until it switched itself off. Neither a power-on sent again every second, 20 times, nor `xpad`'s `xboxone_s_init` (`05 20 seq 0f 06`, which Linux sends the One S and Elite 2 "previously used in Bluetooth mode") with each, got an answer; both were tried 2026-12-08 and taken out. With the power-ons repeating it blinked on rather than switching off, once. Cutting one port's power, a real unplug, isn't possible here: the VL805's hub reports characteristics `0x00e0`, whose low two bits, 0, mean its ports' power is switched only all together. The user's own fix is unplugging the cable and plugging it in again, as on Windows, and **that now works:** the watcher looks at every port, including those with a device, and on a disconnect drops the device's listeners and gives its slot back (Disable Slot answered in 152 us), so the replug starts afresh. On the first try the controller was addressed, announced itself, was woken by the answer to that, and came up without its button being pressed. Pressing its button only after the Title screen shows avoids all this.
+
+**The VL805's firmware is version `0x0138C0`,** from config space `0x50`, as Linux reads it. That's exactly where Linux stops applying `XHCI_VLI_HUB_TT_QUIRK`, so it doesn't apply here. Its other VL805 quirks, in `xhci-pci.c`, will matter for the rings: `XHCI_TRB_OVERFETCH`, `XHCI_AVOID_DQ_ON_LINK`, `XHCI_EP_CTX_BROKEN_DCS`, `XHCI_VLI_SS_BULK_OUT_BUG` and `XHCI_LPM_SUPPORT`.
+
+**This board's VL805 loads its own firmware.** Without the mailbox request, from a fresh reboot, the registers read the same, so it has the EEPROM Linux's comment mentions. The request stays, for boards without one.
+
+**The MMU needed 36-bit physical addresses for the window.** `TCR_EL1.IPS` was 0, 32 bits, and every block had been under 4 GB, so the first read at 24 GB was an address size fault at level 1, `ESR 0x96000001`, even though the block was mapped.
+
+**The bus numbers survive the bridge's reset.** Only a chip reset clears them: they read 0 after a reboot. So a kernel without the bus-number step still found the chip when an earlier kernel had set them, and only failed, with `nothing answers on bus 1`, when it was the first to touch PCIe after a reboot. Test anything here from a fresh reboot, not after an earlier run.
+
+## The Wi-Fi chip
+
+Found on 2026-12-13, from `tools/jtag/experiments/wifi/peek.py`, which only reads, and `wifi::check` in the `c` checks.
+
+**The firmware leaves the Wi-Fi side untouched, unlike the card's.** Its log says `arasan: arasan_emmc_open` during boot, but after it the controller, `mmcnr` at `0xFE300000`, read as reset: no clock, no power, every interrupt enable 0, and pins 34 to 39 inputs rather than Alt3. Its capabilities registers read 0, so its base clock comes from the firmware's EMMC clock, which the `c` checks read as 250 MHz, set and measured. Its version word is `0x99020000`: SDHCI 3.0, so the 10-bit clock divider.
+
+**Bringing the chip up works, first time:**
+
+1. Pins 34 to 39 to Alt3, with pull-ups on all but 34, the clock, as the device tree's `sdio_pins` has them.
+2. Its power, `WL_ON`, line 1 of the firmware's GPIO expander, through mailbox tags `0x00030041` and `0x00038041` with the line numbered from 128. The firmware answers success by writing 0 over the line's number. It was already on; the check turns it off for 10 ms and on for 150 ms, Plan 9's delays, to start from a reset.
+3. The controller reset, bus power at 3.3 V, and the clock divided by 313 to 399,361 Hz. This Arasan can lose a write within two SD clock cycles of the one before, as Linux's `bcm2835-mmc` says, so each write waits 6 us at that rate.
+4. CMD0, CMD5 until ready, CMD3, CMD7, as `sdio::bring_up` does: the chip answered at address 1, with 3 I/O functions.
+5. CMD52 reads: CCCR revision `0x32`, and the CIS's manufacturer tuple, `0x02d0`, Broadcom's, with card ID `0xa9a6`. Linux's `sdio_ids.h` names that ID the 43430's, though this board has a 43455, so the CIS's card ID can't be trusted to say which chip it is.
+6. Function 1 enabled, through the CCCR's `0x02`, ready at once. Its window onto the chip's backplane, pointed at ChipCommon, `0x18000000`, by function 1's `0x1000a` to `0x1000c`, gives the chip's own ID as `0x4345` revision 6, package 1: the 43455. Plan 9 reads this word by CMD53, but four CMD52 byte reads work as well, before any of the chip's clocks are set up.
+
+7. The clock raised to 25 MHz, the SD default speed, by stopping it, changing the divider and starting it again: the chip answers as before.
+8. CMD53, the controller moving each block through its data port (`0x20`) a word at a time, polled. With function 1's block size at 64 bytes, the chip's ID word reads the same as by CMD52, and the enumeration ROM's address is ChipCommon's word at `0xfc`: `0x1810a000`. Its first entry is `0x4bf80001`, Broadcom's designer code `0x4bf` with core `0x800`, ChipCommon. 256 bytes of it, 4 blocks, read the same on 4 data lines, set in the CCCR's `0x07` and the host control register's bit 1, as on 1.
+
+9. The whole enumeration ROM, 512 bytes, read as Plan 9's `corescan` reads it (`broadcom::cores`), lists 38 regions. The ones that matter:
+
+| Core | ID | Revision | Registers | Wrapper |
+| --- | --- | --- | --- | --- |
+| ChipCommon | `0x800` | 51 | `0x18000000` (and `0x1c000000`) | `0x18100000` |
+| Radio, 802.11 | `0x812` | 54 | `0x18001000` | `0x18101000` |
+| ARM Cortex-R4 | `0x83e` | 9 | `0x18002000`, `0x18005000`; memory at `0x0`, `0x180000`, `0x200000` | `0x18102000`, `0x18105000` |
+| `0x83c` | `0x83c` | 14 | `0x18003000`, `0x08000000` | `0x18103000`, `0x18106000` |
+| SDIO device | `0x829` | 21 | `0x18004000` | `0x18104000` |
+
+The rest are the backplane's own: `0x135` wrappers over each core's registers, `0x240`, `0x366` (the ROM itself, `0x1810a000`), `0x367`, `0x301`, and `0xfff` entries. There's no separate RAM core (`0x80e`): on a Cortex-R4 chip its RAM is the ARM's, which Plan 9 sizes from the ARM's own bank registers.
+
+10. The firmware, loaded and running, first time, in 645 ms (`broadcom::firmware` and `kernel/src/wifi/firmware.rs`), in Plan 9's order: the ARM halted and the radio reset through their wrappers; the RAM sized from the Cortex-R4's bank registers, 800 KB, as `brcmfmac` has it (`0xc8000`), with the firmware at `0x198000`; the chip on its slow clock, ALP; the firmware streamed from the card 4 KB at a time, each piece read back; the settings condensed at the RAM's top, with their length word last; the firmware's first word at address 0 as the ARM's reset vector; the ARM released. The fast clock, HT, then comes, which only running firmware turns on, and function 2, the packets', says it's ready.
+
+**The firmware files aren't in this repo,** as they're Broadcom's, not ours to license. They're Raspberry Pi OS's own, from [`RPi-Distro/firmware-nonfree`](https://github.com/RPi-Distro/firmware-nonfree), branch `trixie`, under `debian/added-firmware`, where the Pi 4's names link to them. They go on the card under shorter names:
+
+```bash
+B=https://raw.githubusercontent.com/RPi-Distro/firmware-nonfree/trixie/debian/added-firmware
+curl -sfLO $B/cypress/cyfmac43455-sdio-minimal.bin    # 548,728 bytes: see below
+curl -sfLO $B/brcm/brcmfmac43455-sdio.txt             # 2,074
+curl -sfLO $B/cypress/cyfmac43455-sdio.clm_blob       # 2,676, not used yet
+cargo upload file cyfmac43455-sdio-minimal.bin wifi-firmware.bin
+cargo upload file brcmfmac43455-sdio.txt wifi-settings.txt
+cargo upload file cyfmac43455-sdio.clm_blob wifi-regulatory.clm
+```
+
+11. Talking to the running firmware, first time (`broadcom::control` and `broadcom::link`, `kernel/src/wifi/talk.rs`): BCDC commands in SDPCM frames over function 2, at its address 0, as through a FIFO, with 512-byte blocks. A frame's header is read alone first, and a length of 0 means nothing's waiting; between empty reads the SDIO core's interrupts are cleared and its mailbox acknowledged. The regulatory data goes in two `clmload` pieces, and `clmload_status` says 0. `cur_etheraddr` gives the board's own MAC address, with Raspberry Pi's `dc:a6:32` prefix, not the settings file's placeholder. `ver` says `wl0: Aug 29 2023 01:47:08 version 7.45.265 (28bca26 CY) FWID 01-b677b91b`.
+
+12. A scan, first time (`broadcom::events` and `broadcom::scan`, `kernel/src/wifi/scan.rs`): `bus:txglom` 0, `event_msgs` with all but Plan 9's six unwanted events, power saving off (command `0x56`), UP (2), an active scan (49 with 0), then `escan` with Plan 9's parameters over channels 1 to 14. Results come as event 69 on the event channel, status 8 for each network, a last one with no network when done. It found 15 networks in 2.7 seconds, all WPA2, from -14 to -80 dBm, some of them on 5 GHz (channels 40 to 155) though only 2.4 GHz channels were asked for. A network's channel is its chanspec's low 8 bits: Plan 9's low 4 can't hold those.
+
+13. **Joining needs the "minimal" firmware, not the "standard" one Raspberry Pi OS uses by default.** Only "minimal" (7.45.241, 2021) was built with `idsup`, the firmware's own WPA supplicant, and `idauth`: its build string lists them. "Standard" (7.45.265, 2023) and `linux-firmware`'s (7.45.286, 2024) have `extsae` instead, leaving the handshake to the host, as `wpa_supplicant` does it on Linux; `bsscfg:sup_wpa` fails there with -23, unsupported. `cap` doesn't list `idsup` even on "minimal", only `idauth`, but `sup_wpa` works. The join is the `cyw43` crate's (`broadcom::join`): AES, the supplicant on, the passphrase (command 268), infrastructure, open authentication, `mfp`, WPA2-PSK, then the network's name (command 26), ending at event 46 with status 6. A network that isn't there ends at event 0 with status 3, after 2.65 s, as tried, and a wrong passphrase, on a 5 GHz network, at event 46 with another status, after 6.1 s; and on 2026-12-13 the user joined their own 5 GHz network from the Wi-Fi screen, typing the passphrase on the Pi, which saved it. The chip is dual-band, one band at a time, and a join looks on every channel for the name.
+
+14. **Scans cover both bands** since the escan's channel list was left empty, as `brcmfmac` leaves it, rather than Plan 9's channels 1 to 14: 20 networks, in the same 2.7 s. A wide 5 GHz network's channel is its centre, as its chanspec has it: 42 for an 80 MHz one on 36 to 48, where a phone says 36. Doing the handshake ourselves instead would need SHA-1, PBKDF2, AES key unwrap and the data path.
+
+15. **Network frames go over the chip** since 2026-12-13 (`broadcom::data`, `Link::send` and `receive`): an Ethernet frame on SDPCM's data channel, 2, behind a 4-byte BDC header whose first byte is `0x20`, version 2, as Plan 9's `transmit` sends them; one received skips its BDC header's extra words, its fourth byte. Commands and data share one sequence number, and a data frame waits for the firmware's window, the header's tenth byte, and for bit 2 of its flow control, the ninth, to be clear; it's dropped otherwise, for TCP to resend. Nothing had to be set up for data to flow once joined. With the cable out, the network moved to Wi-Fi within a second, got its own address by DHCP, as the chip's MAC isn't the cable's, and answered pings in about 15 ms; a 1.2 MB upload went at 4.7 MiB/s with no resends. The link's loss, a link event without its up flag, marks the network no longer joined.
+
+**Not tried yet:** the high-speed clock, and events other than a scan's, a join's and a link's. Events that come while a command waits for its answer are kept, four at most.
+
 ## Which peripheral next
 
 Our own rough judgment, for orientation. We haven't built any of these. The details are from memory unless linked or marked, so check them before starting one.
@@ -523,7 +768,7 @@ Our own rough judgment, for orientation. We haven't built any of these. The deta
 | Hardware | EMMC2, SDHCI-style controller | GENET MAC plus BCM54213 PHY | VL805 xHCI chip behind PCIe |
 | Public docs | SD and SDHCI specs | Little from Broadcom; read the Linux and U-Boot drivers | xHCI and USB specs, nothing for the Pi's PCIe glue |
 | Needs DMA | No, polled reads work | Yes, descriptor rings | Yes, and many structures |
-| Firmware has already set it up | Yes, it read the card to boot | Not that we know of | No, and needs a firmware request for the VL805 |
+| Firmware has already set it up | Yes, it read the card to boot | The PHY has a link by itself; the controller needs setting up | No, and needs a firmware request for the VL805 |
 | In this QEMU build | Yes (`generic-sdhci`, `sd-card`) | Not visible | Not this path; only `dwc2-usb` |
 | First useful result | Read one block | Send and receive a raw frame | Find a device on a hub |
 | Then still needs | A FAT filesystem | ARP, IP and UDP, such as the `smoltcp` crate | Enumeration, hubs and class drivers |

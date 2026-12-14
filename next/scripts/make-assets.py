@@ -13,8 +13,9 @@ Region layout, little-endian:
   4 bytes   number of slots
   per slot  4 bytes offset from the region's start, 4 bytes length
 
-The last slot is a sound clip rather than an image, in `tools/voice.py`'s form, and
-empty on a machine with no `voice.local.json`.
+After the images, a slot holds a sound clip rather than an image, in `tools/voice.py`'s
+form, empty on a machine with no `voice.local.json`. The last holds the page the Pi serves
+itself, `web/pi/`, as a bundle of files in the form `network/src/bundle.rs` describes.
 
 Each image:
   2 bytes width, 2 bytes height
@@ -39,7 +40,10 @@ sys.path.insert(0, str(SCRIPTS))
 import pc98
 
 NEXT = SCRIPTS.parent
+# The frozen C project's images, which this only reads. A source that's a full path, as
+# `OWN_IMAGES` gives, is taken from there instead.
 IMAGES = NEXT.parent / "kernel/image"
+OWN_IMAGES = NEXT / "images"
 CACHE = NEXT / "target/assets.bin"
 
 
@@ -59,11 +63,12 @@ MEGABYTE = 1024 * KILOBYTE
 
 # Must match the kernel's link address, and ASSETS_BASE and ASSETS_SIZE in `board/raspi4/mod.rs`.
 KERNEL_ADDRESS = 0x80000
-ASSETS_ADDRESS = 0x200000
-# The region must stay well below 0x1000000, which something overwrites during boot.
-ASSETS_LIMIT = 6 * MEGABYTE
+ASSETS_ADDRESS = 0x400000
+# The region must stay below 0x1000000, which something overwrites during boot.
+ASSETS_LIMIT = 12 * MEGABYTE
 
-SLOT_ALIGNMENT = 64 * KILOBYTE
+# Slots start on 4 KB boundaries: whole blocks of the card, as the kernel reads them.
+SLOT_ALIGNMENT = 4 * KILOBYTE
 TABLE_SPACE = 64 * KILOBYTE
 
 # Aki's look, given the picture's position in her base image, and how many pixels
@@ -73,22 +78,57 @@ Pc98 = namedtuple("Pc98", "left top scale", defaults=(1,))
 AKI_BASE = "aki/base.png"
 BIG_DOT_ROOM = 512 * KILOBYTE
 
+# Where her layers go in her base image: the mouth's top left, and the eyes', which
+# `scripts/make-face.py` cuts out.
+MOUTH = (366, 215)
+EYES = (304, 133)
+# The ears reach above her base image.
+EARS = (269, -21)
+# Her mouths and eyes, in the order the kernel numbers them: `MOUTH_` and `EYES_` in
+# `kernel/src/pictures.rs`. The first three of each are her usual face, talking and
+# blinking, and the rest are expressions.
+MOUTH_LAYERS = ["closed", "half", "open", "smile", "large-smile", "grin", "pout", "angry"]
+EYE_LAYERS = ["open", "half", "closed", "happy", "sparkle", "embarrassed", "angry"]
+USUAL = 3
+# Each version's layers, in the order the kernel numbers them from the version's own slot,
+# `MOUTHS`, `EYES` and `EARS` in `kernel/src/assets.rs`: the layer's name, its picture,
+# where it goes, and whether it's an extra, an expression or the ears, which only some
+# versions have.
+AKI_LAYERS = [
+    *[(f"mouth-{name}", OWN_IMAGES / f"aki/mouth-{name}.png", MOUTH, index >= USUAL) for index, name in enumerate(MOUTH_LAYERS)],
+    *[(f"eyes-{name}", OWN_IMAGES / f"aki/eyes-{name}.png", EYES, index >= USUAL) for index, name in enumerate(EYE_LAYERS)],
+    *[(f"eyes-{name}-glasses", OWN_IMAGES / f"aki/eyes-{name}-glasses.png", EYES, index >= USUAL) for index, name in enumerate(EYE_LAYERS)],
+    ("ears", OWN_IMAGES / "aki/ears.png", EARS, True),
+]
+# Her other poses, whole bodies, after her layers: `POSES` in `kernel/src/assets.rs`, in
+# this order. Only the original has them, the user's choice, as each is about 1.5 MB.
+POSE_LAYERS = ["pointing", "joined-hands", "relaxed-hands"]
+
+
+def aki_version(name, room, scale, extras, poses):
+    """A version of Aki's slots: her body, then her layers, then her other poses, all in
+    one look. A scale of None is the original, in full color. Without `extras` or `poses`,
+    their slots are empty, so every version is numbered alike. Layers and poses take only
+    the room they need."""
+    def look(left, top):
+        return None if scale is None else Pc98(left, top, scale)
+    slots = [(name, AKI_BASE, room, look(0, 0))]
+    for layer, source, place, extra in AKI_LAYERS:
+        slots.append((f"{name}-{layer}", source if extras or not extra else None, None, look(*place)))
+    for pose in POSE_LAYERS:
+        slots.append((f"{name}-pose-{pose}", OWN_IMAGES / f"aki/pose-{pose}.png" if poses else None, None, look(0, 0)))
+    return slots
+
+
 # Name, source, room to reserve, and how to reduce its colors: palette sizes to go
-# through in order, Pc98, or None for full color. The room leaves space for later versions.
+# through in order, Pc98, or None for full color. The room leaves space for later versions,
+# or None takes just what's needed. A source of None is an empty slot.
 SLOTS = [
     ("logo", "logo.png", 128 * KILOBYTE, (16, 4)),
-    ("aki", AKI_BASE, 2 * MEGABYTE, Pc98(0, 0)),
-    ("aki-glasses", "aki/glasses.png", 64 * KILOBYTE, Pc98(308, 172)),
-    ("aki-no-glasses", "aki/no-glasses.png", 64 * KILOBYTE, Pc98(308, 172)),
-    ("aki-mouth0", "aki/mouth0.png", 16 * KILOBYTE, Pc98(368, 220)),
-    ("aki-mouth1", "aki/mouth1.png", 16 * KILOBYTE, Pc98(368, 220)),
-    ("aki-mouth2", "aki/mouth2.png", 16 * KILOBYTE, Pc98(368, 220)),
-    ("aki-x2", AKI_BASE, BIG_DOT_ROOM, Pc98(0, 0, 2)),
-    ("aki-x2-mouth", "aki/mouth2.png", 16 * KILOBYTE, Pc98(368, 220, 2)),
-    ("aki-x4", AKI_BASE, BIG_DOT_ROOM, Pc98(0, 0, 4)),
-    ("aki-x4-mouth", "aki/mouth2.png", 16 * KILOBYTE, Pc98(368, 220, 4)),
-    ("aki-original", AKI_BASE, 1600 * KILOBYTE, None),
-    ("aki-original-mouth", "aki/mouth2.png", 16 * KILOBYTE, None),
+    *aki_version("aki", 1 * MEGABYTE, 1, extras=True, poses=False),
+    *aki_version("aki-x2", BIG_DOT_ROOM, 2, extras=False, poses=False),
+    *aki_version("aki-x4", BIG_DOT_ROOM, 4, extras=False, poses=False),
+    *aki_version("aki-original", 1600 * KILOBYTE, None, extras=True, poses=True),
 ]
 
 # After the images, a sound clip in `tools/voice.py`'s form: the line `voice.local.json`
@@ -96,6 +136,19 @@ SLOTS = [
 # `VOICE` in `kernel/src/assets.rs`. This much is over 5 s.
 VOICE_SLOT = len(SLOTS)
 VOICE_ROOM = 512 * KILOBYTE
+# Then the page the kernel serves over HTTP, every file under `web/pi/`, bundled as
+# `network/src/bundle.rs` describes. Its slot is `WEB` in `kernel/src/assets.rs`.
+WEB_SLOT = VOICE_SLOT + 1
+WEB_ROOM = 512 * KILOBYTE
+WEB_PAGE = NEXT / "web/pi"
+# Then the menu's pointer: the logo at a quarter of its width and height, 42x64, the
+# user's choice on 2026-12-08 after half, made here rather than kept as a second file. It's flattened onto black, the
+# menu's background, so its thin white outline survives the shrinking, then reduced to
+# the logo's colors. Its slot is `POINTER` in `kernel/src/assets.rs`.
+POINTER_SLOT = WEB_SLOT + 1
+POINTER_SCALE = "25%"
+POINTER_REDUCTION = (16, 4)
+BUNDLE_MAGIC = b"KITFILES"
 # The table's words, and where a slot's length sits in its entry.
 WORD_BYTES = 4
 ENTRY_BYTES = 2 * WORD_BYTES
@@ -107,6 +160,11 @@ MAX_RAW = 256
 PIXEL_BYTES = 4
 FULL_COLOR = 0
 SOLID = 255
+# Pixels this opaque or more are made solid, in their own color, and the rest clear, as
+# `aki/base.png`'s edges already are: the poses' outlines are drawn half-transparent, so
+# skipping those left gaps where her lines should be. 8 of 255, which is what base.png's
+# own edges were cut at.
+SOLID_FROM = ["-channel", "A", "-threshold", "3%", "+channel"]
 # The bytes a run costs when it interrupts raw data: its count, plus a new raw header.
 RUN_OVERHEAD = 3
 
@@ -165,10 +223,11 @@ def decode_symbols(data, symbol_size):
     return bytes(output)
 
 
-def load_rgba(path):
-    size = subprocess.run(["magick", str(path), "-format", "%w %h", "info:"], capture_output=True, text=True, check=True)
+def load_rgba(path, changes=()):
+    """An image's width, height and RGBA bytes, after any of ImageMagick's `changes`."""
+    size = subprocess.run(["magick", str(path), *changes, "-format", "%w %h", "info:"], capture_output=True, text=True, check=True)
     width, height = (int(value) for value in size.stdout.split())
-    raw = subprocess.run(["magick", str(path), "-depth", "8", "rgba:-"], capture_output=True, check=True).stdout
+    raw = subprocess.run(["magick", str(path), *changes, "-depth", "8", "rgba:-"], capture_output=True, check=True).stdout
     assert len(raw) == width * height * PIXEL_BYTES, path
     return width, height, raw
 
@@ -231,6 +290,20 @@ def encode_image(width, height, raw, reduction):
     return header + b"".join(palette) + encoded, width, height
 
 
+def bundle(directory):
+    """Every file under `directory`, by its path from there, as `network/src/bundle.rs` reads."""
+    files = sorted(path for path in directory.rglob("*") if path.is_file())
+    names = ["/" + path.relative_to(directory).as_posix() for path in files]
+    contents = [path.read_bytes() for path in files]
+    table = sum(2 + len(name.encode()) + 2 * WORD_BYTES for name in names)
+    out = BUNDLE_MAGIC + struct.pack("<I", len(files))
+    offset = len(out) + table
+    for name, data in zip(names, contents):
+        out += struct.pack("<H", len(name.encode())) + name.encode() + struct.pack("<II", offset, len(data))
+        offset += len(data)
+    return out + b"".join(contents), len(files)
+
+
 def align(value):
     return (value + SLOT_ALIGNMENT - 1) // SLOT_ALIGNMENT * SLOT_ALIGNMENT
 
@@ -242,6 +315,7 @@ def build_region():
 
     def place(name, blob, room, size):
         nonlocal offset
+        room = len(blob) if room is None else room
         if len(blob) > room:
             raise SystemExit(f"{name}: {len(blob)} bytes doesn't fit its {room}-byte slot")
         print(f"  {name:16} {size:9} {len(blob) // KILOBYTE:>5} KB of {room // KILOBYTE} KB, at {ASSETS_ADDRESS + offset:#x}")
@@ -251,7 +325,10 @@ def build_region():
         offset = align(offset + room)
 
     for name, source, room, reduction in SLOTS:
-        width, height, raw = load_rgba(IMAGES / source)
+        if source is None:
+            place(name, b"", 0, "empty")
+            continue
+        width, height, raw = load_rgba(IMAGES / source, SOLID_FROM)
         blob, width, height = encode_image(width, height, raw, reduction)
         place(name, blob, room, f"{width:>4}x{height:<4}")
     line, clip, _ = voice.card_clip()
@@ -259,6 +336,12 @@ def build_region():
     place("voice", clip, VOICE_ROOM, f"{seconds:4.2f} s" if clip else "none")
     if line:
         print(f"  (the voice is {line}, from {voice.SETTINGS.name})")
+    page, files = bundle(WEB_PAGE)
+    place("web page", page, WEB_ROOM, f"{files:>4} files")
+    assert len(entries) == POINTER_SLOT, "the pointer's slot moved: change POINTER in kernel/src/assets.rs too"
+    width, height, raw = load_rgba(IMAGES / "logo.png", ["-background", "black", "-alpha", "remove", "-resize", POINTER_SCALE])
+    blob, width, height = encode_image(width, height, raw, POINTER_REDUCTION)
+    place("pointer", blob, None, f"{width:>4}x{height:<4}")
 
     table = MAGIC + struct.pack("<I", len(entries))
     for entry in entries:
@@ -279,12 +362,29 @@ def cached_voice_bytes():
     return struct.unpack_from("<I", cache, entry)[0]
 
 
+def cached_web_files():
+    cache = CACHE.read_bytes()
+    entry = len(MAGIC) + WORD_BYTES + WEB_SLOT * ENTRY_BYTES
+    if len(cache) < entry + ENTRY_BYTES:
+        return None
+    offset, length = struct.unpack_from("<II", cache, entry)
+    page = cache[offset:offset + length]
+    if page[:len(BUNDLE_MAGIC)] != BUNDLE_MAGIC:
+        return None
+    return struct.unpack_from("<I", page, len(BUNDLE_MAGIC))[0]
+
+
 def sources_changed():
     if not CACHE.exists():
         return True
     built = CACHE.stat().st_mtime
     sources = [Path(__file__), SCRIPTS / "pc98.py", NEXT / "tools/voice.py"]
-    sources += [IMAGES / slot[1] for slot in SLOTS]
+    sources += [IMAGES / slot[1] for slot in SLOTS if slot[1] is not None]
+    page_files = [path for path in WEB_PAGE.rglob("*") if path.is_file()]
+    sources += page_files
+    # A file taken away changes nothing's time, so compare how many were bundled.
+    if cached_web_files() != len(page_files):
+        return True
     if voice.SETTINGS.exists():
         sources += voice.sources(voice.settings())
     # Making or removing the settings changes nothing's time, so compare what was built.

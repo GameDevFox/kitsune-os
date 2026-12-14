@@ -8,8 +8,6 @@ use device_tree::{cells, regions, translate, write_dts, DeviceTree, HEADER_BYTES
 use crate::board;
 use crate::console;
 
-/// Prints the whole tree over serial, in the source form `dtc` writes.
-pub const PRINT_KEY: u8 = b'9';
 /// A tree's header must be aligned to 8 bytes.
 const ALIGNMENT: usize = 8;
 
@@ -167,4 +165,60 @@ pub fn activity_led() -> Option<(u32, bool)> {
     let mut entry = cells(tree.property("/leds/led-act", "gpios")?).skip(GPIO_PIN_CELL);
     let (pin, flags) = (entry.next()?, entry.next()?);
     Some((pin, flags & GPIO_ACTIVE_LOW != 0))
+}
+
+/// How PCIe devices see RAM, from the bridge's `dma-ranges`: a device reaches CPU
+/// physical address `cpu` at PCIe address `pci`, for `bytes`.
+pub struct DmaRange {
+    pub pci: u64,
+    pub cpu: u64,
+    pub bytes: u64,
+}
+
+/// A PCI address is three cells: flags, then 64 bits of address.
+const PCI_ADDRESS_CELLS: usize = 3;
+const PCI_FLAGS_CELLS: usize = 1;
+const CELL_BITS: u32 = 32;
+/// What `two_cells` reads, for the CPU address and the size.
+const NUMBER_CELLS: u32 = 2;
+
+fn two_cells(cells: &mut impl Iterator<Item = u32>) -> Option<u64> {
+    Some(u64::from(cells.next()?) << CELL_BITS | u64::from(cells.next()?))
+}
+
+/// The first of the PCIe bridge's `dma-ranges`. Its CPU side is in `/scb`'s address
+/// space, which `/scb`'s own `dma-ranges` maps to physical addresses. The firmware edits
+/// this on early Pi 4s, whose PCIe can't reach above 3 GB, so it must come from the live
+/// tree: this board's says PCIe 0 is RAM 0, for 3 GB, where the copy in `kernel/dts`
+/// says PCIe 0x4_0000_0000.
+pub fn pcie_dma() -> Option<DmaRange> {
+    let tree = find()?;
+    let path = tree.alias("pcie0")?;
+    let bus = parent(path);
+    let (parent_cells, size_cells) = (tree.cell(bus, "#address-cells")?, tree.cell(path, "#size-cells")?);
+    if tree.cell(path, "#address-cells")? as usize != PCI_ADDRESS_CELLS || parent_cells != NUMBER_CELLS || size_cells != NUMBER_CELLS {
+        return None;
+    }
+    let mut cells = cells(tree.property(path, "dma-ranges")?).skip(PCI_FLAGS_CELLS);
+    let (pci, bus_address, bytes) = (two_cells(&mut cells)?, two_cells(&mut cells)?, two_cells(&mut cells)?);
+    let root_cells = tree.cell(parent(bus), "#address-cells")?;
+    let cpu = translate(bus_address, tree.property(bus, "dma-ranges")?, parent_cells, root_cells, tree.cell(bus, "#size-cells")?)?;
+    Some(DmaRange { pci, cpu, bytes })
+}
+
+/// The PCIe bridge's registers.
+pub fn pcie() -> Option<usize> {
+    let tree = find()?;
+    usize::try_from(cpu_address(&tree, tree.alias("pcie0")?, 0)?).ok()
+}
+
+/// The Ethernet controller's address, the board's own MAC address, which the firmware
+/// writes into the tree, and the PHY's address on the controller's MDIO bus.
+pub fn ethernet() -> Option<(usize, [u8; 6], u32)> {
+    let tree = find()?;
+    let path = tree.alias("ethernet0")?;
+    let base = usize::try_from(cpu_address(&tree, path, 0)?).ok()?;
+    let mac = tree.property(path, "local-mac-address")?.try_into().ok()?;
+    let phy = cells(tree.property_by_phandle(tree.cell(path, "phy-handle")?, "reg")?).next()?;
+    Some((base, mac, phy))
 }

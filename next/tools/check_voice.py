@@ -23,7 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import line_in
 
 SERVER = sys.argv[1] if len(sys.argv) > 1 else "localhost:8766"
-CLIP_KEY = b"8"
+# The command the page's `8` sends: see `server/src/command.rs`.
+CLIP_COMMAND = b'{"op": "play", "sound": "clip"}'
 CLIP = Path(__file__).resolve().parent.parent / "target/voice.bin"
 MAGIC = b"KITSND01"
 HEADER = struct.Struct("<8sII")
@@ -96,9 +97,9 @@ def square_position(previous, current, in_ring):
 
 
 def press(clip_seconds):
-    """Presses the key, then notes where the square is while the clip plays."""
+    """Sends the clip's command, then notes where the square is while the clip plays."""
     time.sleep(LEAD_IN_SECONDS)
-    request = urllib.request.Request(f"http://{SERVER}/key", data=CLIP_KEY, method="POST")
+    request = urllib.request.Request(f"http://{SERVER}/command", data=CLIP_COMMAND, method="POST")
     with urllib.request.urlopen(request) as response:
         response.read()
     positions = []

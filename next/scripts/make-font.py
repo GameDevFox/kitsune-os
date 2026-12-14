@@ -30,5 +30,58 @@ for code in range(COLUMNS * ROWS):
             bits = bits << 1 | (alpha[(top + y) * SHEET_WIDTH + left + x] != 0)
         packed += bits.to_bytes(2, "big")
 
+# Glyphs redrawn here rather than on the sheet, which belongs to the frozen project: a
+# slashed zero, so 0 and O differ in Kit64 and hex, and an @ with strokes as thick as the
+# rest, as Kit64 uses it for 62. See "Kit64" in docs/vision.md.
+FIRST_ROW = 5
+OVERRIDES = {
+    "@": [
+        ".....######.....",
+        "...##########...",
+        "..###......###..",
+        ".###........###.",
+        ".##....####..##.",
+        ".##...#####..##.",
+        ".##..###.##..##.",
+        ".##..##..##..##.",
+        ".##..##..##..##.",
+        ".##..##..##..##.",
+        ".##..###.##.###.",
+        ".##...########..",
+        ".##....###.###..",
+        ".###............",
+        "..###......##...",
+        "...##########...",
+        ".....######.....",
+    ],
+    "0": [
+        ".....######.....",
+        "....########....",
+        "...##########...",
+        "..####....####..",
+        "..####...#####..",
+        "..###....#####..",
+        "..###...######..",
+        "..###..###.###..",
+        "..###..###.###..",
+        "..###.###..###..",
+        "..######...###..",
+        "..#####....###..",
+        "..#####...####..",
+        "..####....####..",
+        "...##########...",
+        "....########....",
+        ".....######.....",
+    ],
+}
+BYTES_PER_GLYPH = GLYPH_HEIGHT * 2
+for char, rows in OVERRIDES.items():
+    start = ord(char) * BYTES_PER_GLYPH
+    glyph = bytearray(BYTES_PER_GLYPH)
+    for y, row in enumerate(rows):
+        assert len(row) == GLYPH_WIDTH, (char, y)
+        glyph[(FIRST_ROW + y) * 2 : (FIRST_ROW + y) * 2 + 2] = int(row.replace(".", "0").replace("#", "1"), 2).to_bytes(2, "big")
+    packed[start : start + BYTES_PER_GLYPH] = glyph
+
 OUTPUT.write_bytes(packed)
 print(f"wrote {OUTPUT}: {len(packed)} bytes")

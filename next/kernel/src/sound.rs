@@ -2,15 +2,12 @@
 //! region. The CPU writes the whole sound out first, then DMA plays it while the kernel
 //! carries on, and `Player::poll` notices when it has finished.
 
+use protocol::Sound;
+
 use crate::assets::{self, Assets};
 use crate::board::{self, audio};
 use crate::trig::{sin, ONE, STEPS};
 
-/// Plays the test tone, which differs per side so a recording can tell them apart.
-pub const TONE_KEY: u8 = b'7';
-/// Plays the clip in the sound region, which `tools/voice.py` loads over JTAG, or else the
-/// one stored with the images, which survives a power cycle.
-pub const CLIP_KEY: u8 = b'8';
 
 /// A sine wave on each side, for a time, with pitches in hundredths of a hertz.
 pub struct Tone {
@@ -48,23 +45,41 @@ const CLIP_FULL_SCALE: i32 = 32768;
 /// Plays sounds, and turns the PWM off once each has finished.
 pub struct Player {
     playing: bool,
+    /// Whether what's playing is the voice clip, rather than the tone.
+    clip: bool,
 }
 
 impl Player {
     pub fn new() -> Self {
-        Self { playing: false }
+        Self { playing: false, clip: false }
     }
 
-    /// Starts the sound for a key that makes one, cutting off any already playing.
-    /// Returns false for any other key.
-    pub fn handle_key(&mut self, key: u8, assets: &mut Option<Assets>) -> bool {
-        let started = match key {
-            TONE_KEY => play_tone(&TEST_TONE),
-            CLIP_KEY => play_clip(choose_clip(assets)),
-            _ => return false,
+    /// Whether the voice clip is playing, so Aki can be seen to say it.
+    pub fn talking(&self) -> bool {
+        self.playing && self.clip
+    }
+
+    /// Starts a sound, cutting off any already playing: the test tone, which differs per
+    /// side so a recording can tell them apart, or the clip. That's the one in the sound
+    /// region, which `tools/voice.py` loads over JTAG, or else the one stored with the
+    /// images, which survives a power cycle.
+    pub fn play(&mut self, sound: Sound, assets: &mut Option<Assets>) {
+        let started = match sound {
+            Sound::Tone => play_tone(&TEST_TONE),
+            Sound::Clip => play_clip(choose_clip(assets)),
         };
         self.playing |= started;
-        true
+        if started {
+            self.clip = sound == Sound::Clip;
+        }
+    }
+
+    /// Cuts off whatever is playing, for a scene being left.
+    pub fn stop(&mut self) {
+        if self.playing {
+            self.playing = false;
+            audio::stop();
+        }
     }
 
     /// Call often. Stops the PWM once the sound has finished, and reports any trouble.

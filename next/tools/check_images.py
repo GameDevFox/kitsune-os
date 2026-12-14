@@ -27,16 +27,17 @@ NEXT = Path(__file__).resolve().parent.parent
 IMAGES = NEXT.parent / "kernel/image"
 WIDTH, HEIGHT = 1920, 1080
 LOGO = ("logo", 1166, 144)
-AKI_LEFT, AKI_TOP = 1152, 0
-MOUTH_LEFT, MOUTH_TOP = 368, 220
+# `HOME` in `kernel/src/aki.rs`: her ears, 21 px above her, clear the top by 16.
+AKI_LEFT, AKI_TOP = 1152, 37
+MOUTH_LEFT, MOUTH_TOP = 366, 215
 AKI_VERSIONS = {
-    b"1": ("aki-original", "aki-original-mouth"),
-    b"2": ("aki", "aki-mouth2"),
-    b"3": ("aki-x2", "aki-x2-mouth"),
-    b"4": ("aki-x4", "aki-x4-mouth"),
+    b"1": ("aki-original", "aki-original-mouth-open"),
+    b"2": ("aki", "aki-mouth-open"),
+    b"3": ("aki-x2", "aki-x2-mouth-open"),
+    b"4": ("aki-x4", "aki-x4-mouth-open"),
 }
 # Aki starts as the original. Its mouth is full size, so it keeps no position of its own.
-STARTUP = [LOGO, ("aki-original", AKI_LEFT, AKI_TOP), ("aki-original-mouth", AKI_LEFT + MOUTH_LEFT, AKI_TOP + MOUTH_TOP)]
+STARTUP = [LOGO, ("aki-original", AKI_LEFT, AKI_TOP), ("aki-original-mouth-open", AKI_LEFT + MOUTH_LEFT, AKI_TOP + MOUTH_TOP)]
 # Regions to compare, which avoid the text. The square circles the logo, through Aki,
 # in a ring: `square.rs`'s radius around the logo's center, give or take the square's
 # half diagonal and a little more. The logo's corners are well inside it. On the Pi,
@@ -63,6 +64,7 @@ CUBE_REGION = (1166, 188, 168, 168)
 CUBE_MIN_LIT = 0.1
 KEY_SECONDS = 2
 CLEAR_KEY = b"0"
+SLIDE_KEY = b"w"
 # The capture card shifts everything one pixel right. Its colors aren't exact either:
 # pure white reads about 210, and bright red about 219. So on the Pi, only whether
 # each pixel is lit or dark gets compared, and QEMU checks the exact colors.
@@ -70,6 +72,9 @@ CAPTURE_X_SHIFT = 1
 LIT_LEVEL = 70
 CAPTURE_MAX_WRONG = 0.03
 
+
+# The message that goes straight to the Playground, as `protocol/src/scene.rs` has it.
+TO_PLAYGROUND = bytes([0x82, 2, 1, 3])
 
 def load_script(name):
     spec = importlib.util.spec_from_file_location(name.replace("-", "_"), NEXT / f"scripts/{name}.py")
@@ -91,6 +96,8 @@ MIN_SQUARE_COLORS = 3
 SQUARE_MIN_PIXELS = 40 * 40 // 2
 # Each slot's source and how it's reduced, from the table the images are built with.
 SLOTS = {slot[0]: slot for slot in MAKE_ASSETS.SLOTS}
+# The slot of each version's body, from which its layers' slots are named.
+VERSION_BODIES = {"aki", "aki-x2", "aki-x4", "aki-original"}
 
 
 def load(path):
@@ -129,8 +136,21 @@ def mouse_packet(dx, dy):
     return packet(bytes([1]) + dx.to_bytes(2, "little", signed=True) + dy.to_bytes(2, "little", signed=True))
 
 
-def key_packet(key):
-    return packet(bytes([2]) + key)
+# What the page's keys send, as opcodes and arguments, as `protocol/src/command.rs` has
+# them: show Aki (11) with a version, the cube (13) on the CPU (0) toggled (2), play (14)
+# the tone (0) or clip (1), clear (15), and slide Aki (23) off or on, toggled (2).
+KEY_COMMANDS = {
+    b"w": bytes([23, 2]),
+    b"0": bytes([15]),
+    b"1": bytes([11, 0]), b"2": bytes([11, 1]), b"3": bytes([11, 2]), b"4": bytes([11, 3]),
+    b"5": bytes([13, 0, 2]),
+    b"7": bytes([14, 0]), b"8": bytes([14, 1]),
+}
+
+
+def command_packet(key):
+    """The packet for the command the page's `key` sends."""
+    return packet(KEY_COMMANDS[key])
 
 
 def corrupted(whole):
@@ -176,6 +196,38 @@ def in_orbit(x, y):
     return (ORBIT_RADIUS - ORBIT_MARGIN) ** 2 <= distance_squared <= (ORBIT_RADIUS + ORBIT_MARGIN) ** 2
 
 
+# Aki's eyes blink, every 5 s whatever's going on, so the box her eye layers cover in any
+# version is left out of her comparison, and checked on its own by `eyes_wrong`.
+EYES_BOX = (AKI_LEFT + MAKE_ASSETS.EYES[0], AKI_TOP + 132, 160, 84)
+EYE_STATES = ["eyes-open", "eyes-half", "eyes-closed"]
+
+
+def in_eyes(x, y):
+    left, top, width, height = EYES_BOX
+    return left <= x < left + width and top <= y < top + height
+
+
+def eyes_wrong(pictures, screen):
+    """For a screen showing a version of Aki, the fewest pixels wrong in her eyes' box
+    for any of the ways a blink leaves them, open, half open or closed: 0 if it matches
+    one exactly. The layers are solid, so each is all that's needed."""
+    body = next(name for name, _, _ in pictures if name in VERSION_BODIES)
+    fewest = None
+    for state in EYE_STATES:
+        _, source, _, reduction = SLOTS[f"{body}-{state}"]
+        width, height, raw = load(IMAGES / source)
+        (left, top, width, height), colors = MAKE_ASSETS.placed_colors(width, height, raw, reduction)
+        if reduction is None:
+            left, top = MAKE_ASSETS.EYES
+        wrong = 0
+        for y in range(height):
+            for x in range(width):
+                at = ((AKI_TOP + top + y) * WIDTH + AKI_LEFT + left + x) * 3
+                wrong += bytes(colors[y * width + x]) != screen[at:at + 3]
+        fewest = wrong if fewest is None else min(fewest, wrong)
+    return fewest
+
+
 def in_logo(x, y):
     """Whether a pixel is in the logo's box, with the rows above and below that its near
     edge reaches as it turns, which Aki's region leaves to the logo's own check."""
@@ -192,7 +244,7 @@ def compare(want, got):
         for y in range(top, top + height):
             for x in range(left, min(left + width, WIDTH)):
                 at = (y * WIDTH + x) * 3
-                if name != "logo" and in_logo(x, y):
+                if name != "logo" and (in_logo(x, y) or in_eyes(x, y)):
                     continue
                 if in_orbit(x, y) and got[at:at + 3] in SQUARE_RGB:
                     continue
@@ -237,7 +289,7 @@ def compare_shapes(want, got):
         wrong = total = 0
         for y in range(top, top + height):
             for x in range(left, min(left + width, WIDTH - CAPTURE_X_SHIFT)):
-                if in_orbit(x, y) or in_logo(x, y):
+                if in_orbit(x, y) or in_logo(x, y) or in_eyes(x, y):
                     continue
                 a = (y * WIDTH + x) * 3
                 b = (y * WIDTH + x + CAPTURE_X_SHIFT) * 3
@@ -248,7 +300,8 @@ def compare_shapes(want, got):
 
 
 def screens_from_qemu(image, key_presses):
-    """Yields the screen at boot, then after each list of keys in `key_presses`."""
+    """Yields the screen once it's gone from the Title screen straight to the Playground, then
+    after each list of keys in `key_presses`."""
     with tempfile.TemporaryDirectory() as directory:
         monitor = f"{directory}/monitor"
         shot = f"{directory}/screen.png"
@@ -261,7 +314,7 @@ def screens_from_qemu(image, key_presses):
             time.sleep(BOOT_SECONDS)
             sock = socket.socket(socket.AF_UNIX)
             sock.connect(monitor)
-            for keys in [[]] + key_presses:
+            for keys in [[packet(TO_PLAYGROUND)]] + key_presses:
                 for key in keys:
                     qemu.stdin.write(key)
                     qemu.stdin.flush()
@@ -350,20 +403,24 @@ def check_qemu(image):
         ("moving away restores what it covered", [mouse_packet(*away)], STARTUP, CURSOR_AWAY),
         ("a plain 0 is only text", [CLEAR_KEY], STARTUP, CURSOR_AWAY),
         ("a stray zero doesn't stop what follows", [b"\0", b"x"], STARTUP, CURSOR_AWAY),
-        ("a corrupted key does nothing", [corrupted(key_packet(CLEAR_KEY))], STARTUP, CURSOR_AWAY),
+        ("a corrupted command does nothing", [corrupted(command_packet(CLEAR_KEY))], STARTUP, CURSOR_AWAY),
         # The logo steps aside for the cube, so only Aki is expected around it.
-        ("the cube spins", [key_packet(CUBE_KEY)], [picture for picture in STARTUP if picture != LOGO], CURSOR_AWAY),
-        ("the cube stops", [key_packet(CUBE_KEY)], STARTUP, CURSOR_AWAY),
+        ("the cube spins", [command_packet(CUBE_KEY)], [picture for picture in STARTUP if picture != LOGO], CURSOR_AWAY),
+        ("the cube stops", [command_packet(CUBE_KEY)], STARTUP, CURSOR_AWAY),
         # About a second apart, so the logo can't be resting in all of them.
         *[(f"the logo turns, {n}", [], STARTUP, CURSOR_AWAY) for n in range(1, 5)],
+        # Two seconds is long enough for a slide. Nothing of her may be left behind, and
+        # back, she must be exactly as she was.
+        ("Aki slides off, leaving nothing", [command_packet(SLIDE_KEY)], [LOGO], CURSOR_AWAY),
+        ("and back on, as she was", [command_packet(SLIDE_KEY)], STARTUP, CURSOR_AWAY),
         # Clearing Aki's side for a new version must leave the turning logo alone.
-        ("key 2 beside the logo", [key_packet(b"2")], [LOGO] + aki_pictures(b"2"), CURSOR_AWAY),
-        ("a tone and a clip, then clear", [key_packet(TONE_KEY), key_packet(CLIP_KEY), key_packet(CLEAR_KEY)], [], None),
+        ("key 2 beside the logo", [command_packet(b"2")], [LOGO] + aki_pictures(b"2"), CURSOR_AWAY),
+        ("a tone and a clip, then clear", [command_packet(TONE_KEY), command_packet(CLIP_KEY), command_packet(CLEAR_KEY)], [], None),
     ]
     for key in AKI_VERSIONS:
-        steps.append((f"key {key.decode()} after a clear", [key_packet(CLEAR_KEY), key_packet(key)], aki_pictures(key), None))
+        steps.append((f"key {key.decode()} after a clear", [command_packet(CLEAR_KEY), command_packet(key)], aki_pictures(key), None))
     # x4's blocks reach past x1's edges, which must not be left around her.
-    steps.append(("key 2 straight over 4", [key_packet(b"2")], aki_pictures(b"2"), None))
+    steps.append(("key 2 straight over 4", [command_packet(b"2")], aki_pictures(b"2"), None))
     good = True
     turned = 0
     square_colors = set()
@@ -388,6 +445,10 @@ def check_qemu(image):
             else:
                 print(f"{label}, {name}: {fraction:.4%} of pixels wrong")
             good = good and fraction == 0
+        if any(name in VERSION_BODIES for name, _, _ in pictures):
+            wrong = eyes_wrong(pictures, screen)
+            print(f"{label}, Aki's eyes: {wrong} pixels wrong for the nearest of open, half open and closed")
+            good = good and wrong == 0
         square_colors |= square_colors_on(screen)
         # Once it stops, the logo's exact match shows nothing of the cube was left.
         if label == "the cube spins":

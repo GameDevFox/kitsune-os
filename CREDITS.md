@@ -6,7 +6,7 @@
 
 **Aki**, the character both kernels draw, was commissioned from **ShizukoDesu**: https://shizukodesu.carrd.co/
 
-Her pictures are in `kernel/image/aki/`.
+Her pictures are in `kernel/image/aki/`, and the new kernel's, her poses and faces, in `next/images/aki/`.
 
 **Momo's voice** was commissioned from **MomoBunnyVA**. Her recordings aren't in this repo: `next/tools/voice.py` plays a clip from a recording kept on the machine that builds the kernel.
 

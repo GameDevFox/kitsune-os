@@ -147,6 +147,9 @@ pub struct Lists {
     pub tile_state: u32,
     pub positions: u32,
     pub colors: u32,
+    /// Where the address of the image drawn into is, in the tile list, to point it at
+    /// whichever buffer is hidden: a word, but only byte-aligned.
+    pub target_at: u32,
 }
 
 fn write_shader(writer: &mut Writer, code: &[u64]) -> u32 {
@@ -157,10 +160,20 @@ fn write_shader(writer: &mut Writer, code: &[u64]) -> u32 {
     address
 }
 
-fn write_store(memory: &mut Writer, buffer: u8, flags: u16, stride: u32, address: u32) {
+/// Returns where it put `address`.
+fn write_store(memory: &mut Writer, buffer: u8, flags: u16, stride: u32, address: u32) -> u32 {
     memory.bytes(&[OP_STORE_TILE_BUFFER_GENERAL, buffer]).u16(flags);
     let [low, middle, high, _] = (stride << STORE_STRIDE_SHIFT).to_le_bytes();
-    memory.bytes(&[low, middle, high]).u16(0).u32(address);
+    memory.bytes(&[low, middle, high]).u16(0);
+    let at = memory.next as u32;
+    memory.u32(address);
+    at
+}
+
+/// Points the lists at a different image of the same shape, at physical address `target`.
+pub fn retarget(lists: &Lists, target: u32) {
+    let mut writer = Writer { next: lists.target_at as usize };
+    writer.u32(target);
 }
 
 /// Writes the lists to draw `vertex_count` vertices as triangles, with a depth test, into
@@ -240,7 +253,7 @@ pub fn build(target: u32, stride: u32, vertex_count: u32) -> Lists {
     memory.u8(OP_END_OF_LOADS);
     memory.bytes(&[OP_PRIM_LIST_FORMAT, LIST_TRIANGLES]);
     memory.bytes(&[OP_BRANCH_TO_IMPLICIT_TILE_LIST, 0]);
-    write_store(memory, BUFFER_RENDER_TARGET_0, OUTPUT_FORMAT_RGBA8 << STORE_FORMAT_SHIFT | STORE_RED_BLUE_SWAP, stride, target);
+    let target_at = write_store(memory, BUFFER_RENDER_TARGET_0, OUTPUT_FORMAT_RGBA8 << STORE_FORMAT_SHIFT | STORE_RED_BLUE_SWAP, stride, target);
     memory.bytes(&[OP_CLEAR_TILE_BUFFERS, 0b11]);
     memory.u8(OP_END_OF_TILE_MARKER);
     memory.u8(OP_RETURN_FROM_SUB_LIST);
@@ -280,5 +293,5 @@ pub fn build(target: u32, stride: u32, vertex_count: u32) -> Lists {
     memory.u8(OP_END_OF_RENDERING);
     let render_end = memory.next as u32;
 
-    Lists { bin_start, bin_end, render_start, render_end, tile_allocation, tile_state, positions, colors }
+    Lists { bin_start, bin_end, render_start, render_end, tile_allocation, tile_state, positions, colors, target_at }
 }

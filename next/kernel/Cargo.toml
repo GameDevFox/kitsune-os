@@ -11,9 +11,30 @@ test = false
 bench = false
 
 [dependencies]
+damage = { path = "../damage" }
+den = { path = "../den" }
+gip = { path = "../gip" }
 device_tree = { path = "../device_tree" }
+document = { path = "../document" }
 fat = { path = "../fat" }
+hid_report = { path = "../hid_report" }
+hvs = { path = "../hvs" }
+integrity = { path = "../integrity" }
+aarch64 = { path = "../aarch64" }
+actions = { path = "../actions" }
+editor = { path = "../editor" }
+levels = { path = "../levels" }
+registers = { path = "../registers" }
+sdio = { path = "../sdio" }
+broadcom = { path = "../broadcom" }
+wifi = { path = "../wifi" }
+memview = { path = "../memview" }
+network = { path = "../network" }
 protocol = { path = "../protocol" }
+scenes = { path = "../scenes" }
+smoltcp = { version = "=0.14.0", default-features = false, features = ["medium-ethernet", "proto-ipv4", "proto-dhcpv4", "socket-udp", "socket-tcp", "socket-dhcpv4", "auto-icmp-echo-reply"] }
+taigafs = { path = "../taigafs" }
+text_layout = { path = "../text_layout" }
 
 # The kernel does not use floating point. See clippy.toml for the banned types.
 [lints.clippy]

@@ -1,9 +1,8 @@
-//! Shares the HDMI capture card. `ffmpeg` reads it, as the card already produces
-//! JPEG frames, and viewers get whichever frame is newest, so a slow viewer skips
+//! Shares the HDMI capture card. `ffmpeg` reads it, run by `capture.rs`, as the card already
+//! produces JPEG frames, and viewers get whichever frame is newest, so a slow viewer skips
 //! frames rather than holding anyone else up.
 
-use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,11 +10,6 @@ const JPEG_START: [u8; 2] = [0xFF, 0xD8];
 const JPEG_END: [u8; 2] = [0xFF, 0xD9];
 /// Far above any real frame, so that garbage can't grow the buffer forever.
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
-
-const READ_BUFFER_SIZE: usize = 64 * 1024;
-const VIDEO_SIZE: &str = "1920x1080";
-const FRAME_RATE: &str = "30";
-const RESTART_DELAY: Duration = Duration::from_secs(2);
 
 const STREAM_BOUNDARY: &str = "frame";
 /// A stream with no new frame for this long ends, rather than hanging silently.
@@ -129,57 +123,6 @@ fn write_stream_until_idle(frames: &LatestFrame, output: &mut impl Write, max_ag
         output.flush()?;
     }
     Ok(())
-}
-
-/// Runs forever, restarting `ffmpeg` whenever it stops. Only logs a repeating
-/// failure once, since retrying while the card is unplugged is expected.
-pub fn run_capture(device: &str, frames: &LatestFrame) {
-    let mut announced_failure = false;
-    loop {
-        let child = Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-f", "v4l2", "-input_format", "mjpeg"])
-            .args(["-video_size", VIDEO_SIZE, "-framerate", FRAME_RATE, "-i", device])
-            .args(["-c", "copy", "-f", "mjpeg", "-"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn();
-
-        match child {
-            Ok(mut child) => {
-                let mut got_frames = false;
-                if let Some(mut stdout) = child.stdout.take() {
-                    let mut splitter = FrameSplitter::default();
-                    let mut buffer = vec![0; READ_BUFFER_SIZE];
-                    while let Ok(count) = stdout.read(&mut buffer) {
-                        if count == 0 {
-                            break;
-                        }
-                        for frame in splitter.push(&buffer[..count]) {
-                            if !got_frames {
-                                println!("server: receiving video from {device}");
-                                got_frames = true;
-                                announced_failure = false;
-                            }
-                            frames.publish(frame);
-                        }
-                    }
-                }
-                let _ = child.wait();
-                if got_frames || !announced_failure {
-                    println!("server: no video from {device}; retrying");
-                    announced_failure = true;
-                }
-            }
-            Err(error) => {
-                if !announced_failure {
-                    println!("server: could not run ffmpeg: {error}");
-                    announced_failure = true;
-                }
-            }
-        }
-        std::thread::sleep(RESTART_DELAY);
-    }
 }
 
 #[cfg(test)]

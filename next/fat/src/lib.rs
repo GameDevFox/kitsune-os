@@ -2,8 +2,8 @@
 //!
 //! That's all this can change. It can't create, grow, rename or delete anything, and has no
 //! code that writes to the FAT or to a directory, so it can't damage the filesystem's
-//! structure, or any other file. Writes go through `write_data_block`, the only place that
-//! calls `Blocks::write`, which refuses anything before the data area.
+//! structure, or any other file. Writes go through `write_data_blocks`, the only place that
+//! calls `Blocks::write_many`, which refuses anything before the data area.
 //!
 //! Established libraries such as FatFs do far more, and more than should be near a boot
 //! card. See `tests/real_image.rs` for how this is checked against Linux's own driver.
@@ -24,7 +24,34 @@ pub trait Blocks {
     /// # Errors
     /// If the device can't write that block.
     fn write(&mut self, block: u32, data: &Block) -> Result<(), DeviceError>;
+
+    /// Writes `data`, a whole number of blocks, from block `first` on. A device that can
+    /// write many blocks with one command, as an SD card can, is far faster doing so.
+    ///
+    /// # Errors
+    /// If the device can't write one of them.
+    fn write_many(&mut self, first: u32, data: &[u8]) -> Result<(), DeviceError> {
+        for (index, block) in data.chunks_exact(BLOCK_BYTES).enumerate() {
+            self.write(first + index as u32, block.try_into().unwrap())?;
+        }
+        Ok(())
+    }
+
+    /// Fills `data`, a whole number of blocks, from block `first` on.
+    ///
+    /// # Errors
+    /// If the device can't read one of them.
+    fn read_many(&mut self, first: u32, data: &mut [u8]) -> Result<(), DeviceError> {
+        for (index, block) in data.chunks_exact_mut(BLOCK_BYTES).enumerate() {
+            self.read(first + index as u32, block.try_into().unwrap())?;
+        }
+        Ok(())
+    }
 }
+
+/// The most blocks written or read back at once: 64 KB, which a run needs room for, on
+/// the stack.
+pub const RUN_BLOCKS: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FatError {
@@ -146,8 +173,9 @@ impl Volume {
         cluster >= FIRST_CLUSTER && cluster < self.cluster_limit
     }
 
-    /// Returns the next cluster in a chain, or `None` at its end.
-    fn next_cluster<D: Blocks>(&self, device: &mut D, cluster: u32) -> Result<Option<u32>, FatError> {
+    /// Returns the next cluster in a chain, or `None` at its end. `fat` keeps the FAT block
+    /// last read, as a chain's entries are usually close together, 128 to a block.
+    fn next_cluster<D: Blocks>(&self, device: &mut D, cluster: u32, fat: &mut FatBlock) -> Result<Option<u32>, FatError> {
         if !self.is_valid_cluster(cluster) {
             return Err(FatError::BadChain);
         }
@@ -156,9 +184,12 @@ impl Volume {
         if block >= self.fat_blocks {
             return Err(FatError::BadChain);
         }
-        let mut data = [0; BLOCK_BYTES];
-        device.read(self.fat_start + block, &mut data).map_err(|DeviceError| FatError::Device)?;
-        let next = u32_at(&data, (offset % BLOCK_BYTES as u32) as usize) & FAT_ENTRY_MASK;
+        if fat.number != Some(block) {
+            fat.number = None;
+            device.read(self.fat_start + block, &mut fat.data).map_err(|DeviceError| FatError::Device)?;
+            fat.number = Some(block);
+        }
+        let next = u32_at(&fat.data, (offset % BLOCK_BYTES as u32) as usize) & FAT_ENTRY_MASK;
         if next >= FAT_END_OF_CHAIN {
             return Ok(None);
         }
@@ -183,6 +214,7 @@ impl Volume {
         let mut cluster = self.root_cluster;
         let mut clusters_left = self.cluster_limit;
         let mut data = [0; BLOCK_BYTES];
+        let mut fat = FatBlock::new();
         loop {
             for index in 0..self.blocks_per_cluster {
                 device.read(self.cluster_block(cluster, index), &mut data).map_err(|DeviceError| FatError::Device)?;
@@ -203,7 +235,7 @@ impl Volume {
                 }
             }
             clusters_left = clusters_left.checked_sub(1).ok_or(FatError::BadChain)?;
-            cluster = self.next_cluster(device, cluster)?.ok_or(FatError::NotFound)?;
+            cluster = self.next_cluster(device, cluster, &mut fat)?.ok_or(FatError::NotFound)?;
         }
     }
 
@@ -213,19 +245,20 @@ impl Volume {
         let cluster_bytes = u64::from(self.blocks_per_cluster) * BLOCK_BYTES as u64;
         let needed = u64::from(file.size).div_ceil(cluster_bytes);
         let mut cluster = file.first_cluster;
+        let mut fat = FatBlock::new();
         for _ in 1..needed {
-            cluster = self.next_cluster(device, cluster)?.ok_or(FatError::BadChain)?;
+            cluster = self.next_cluster(device, cluster, &mut fat)?.ok_or(FatError::BadChain)?;
         }
-        if self.next_cluster(device, cluster)?.is_some() {
+        if self.next_cluster(device, cluster, &mut fat)?.is_some() {
             return Err(FatError::BadChain);
         }
         Ok(needed * cluster_bytes)
     }
 
     /// The only place anything gets written.
-    fn write_data_block<D: Blocks>(&self, device: &mut D, block: u32, data: &Block) -> Result<(), FatError> {
-        assert!(block >= self.data_start, "a write would have reached the FAT");
-        device.write(block, data).map_err(|DeviceError| FatError::Device)
+    fn write_data_blocks<D: Blocks>(&self, device: &mut D, first: u32, data: &[u8]) -> Result<(), FatError> {
+        assert!(first >= self.data_start, "a write would have reached the FAT");
+        device.write_many(first, data).map_err(|DeviceError| FatError::Device)
     }
 
     /// Replaces a file's contents, without changing its size or anything else: the rest
@@ -240,19 +273,51 @@ impl Volume {
             return Err(FatError::TooLarge);
         }
         self.check_chain(device, file)?;
-        self.for_each_block(device, file, |device, volume, block, data_index| {
-            let data = block_of(contents, data_index);
-            volume.write_data_block(device, block, &data)
+        let mut run = [0; RUN_BLOCKS * BLOCK_BYTES];
+        self.for_each_run(device, file, |device, volume, first, data_index, count| {
+            let data = blocks_of(contents, data_index, count, &mut run);
+            volume.write_data_blocks(device, first, data)
         })?;
-        self.for_each_block(device, file, |device, _, block, data_index| {
-            let mut read_back = [0; BLOCK_BYTES];
-            device.read(block, &mut read_back).map_err(|DeviceError| FatError::Device)?;
-            if read_back == block_of(contents, data_index) {
+        let mut expected = [0; RUN_BLOCKS * BLOCK_BYTES];
+        self.for_each_run(device, file, |device, _, first, data_index, count| {
+            let read_back = &mut run[..count * BLOCK_BYTES];
+            device.read_many(first, read_back).map_err(|DeviceError| FatError::Device)?;
+            if *read_back == *blocks_of(contents, data_index, count, &mut expected) {
                 Ok(())
             } else {
                 Err(FatError::Mismatch)
             }
         })
+    }
+
+    /// Calls `action` for each run of a file's blocks that sit one after another on the
+    /// device, up to `RUN_BLOCKS` long, with the first block, its position in the file,
+    /// and how many there are. Neighboring clusters join into one run.
+    fn for_each_run<D: Blocks>(
+        &self,
+        device: &mut D,
+        file: &File,
+        mut action: impl FnMut(&mut D, &Self, u32, usize, usize) -> Result<(), FatError>,
+    ) -> Result<(), FatError> {
+        let mut run: Option<(u32, usize, usize)> = None;
+        self.for_each_block(device, file, |device, volume, block, data_index| match run {
+            Some((first, start, count)) if block == first + count as u32 && count < RUN_BLOCKS => {
+                run = Some((first, start, count + 1));
+                Ok(())
+            }
+            Some((first, start, count)) => {
+                run = Some((block, data_index, 1));
+                action(device, volume, first, start, count)
+            }
+            None => {
+                run = Some((block, data_index, 1));
+                Ok(())
+            }
+        })?;
+        match run {
+            Some((first, start, count)) => action(device, self, first, start, count),
+            None => Ok(()),
+        }
     }
 
     /// Calls `action` for each block a file occupies, with its position in the file.
@@ -265,6 +330,7 @@ impl Volume {
         let blocks = (file.size as usize).div_ceil(BLOCK_BYTES);
         let mut cluster = file.first_cluster;
         let mut done = 0;
+        let mut fat = FatBlock::new();
         while done < blocks {
             for index in 0..self.blocks_per_cluster {
                 if done == blocks {
@@ -274,20 +340,34 @@ impl Volume {
                 done += 1;
             }
             if done < blocks {
-                cluster = self.next_cluster(device, cluster)?.ok_or(FatError::BadChain)?;
+                cluster = self.next_cluster(device, cluster, &mut fat)?.ok_or(FatError::BadChain)?;
             }
         }
         Ok(())
     }
 }
 
-/// One block of a file's new contents, with zeros past the end of them.
-fn block_of(contents: &[u8], index: usize) -> Block {
-    let mut block = [0; BLOCK_BYTES];
+/// The FAT block read last, so the next entry in it needs no read.
+struct FatBlock {
+    number: Option<u32>,
+    data: Block,
+}
+
+impl FatBlock {
+    const fn new() -> Self {
+        Self { number: None, data: [0; BLOCK_BYTES] }
+    }
+}
+
+/// `count` blocks of a file's new contents from block `index`, with zeros past the end of
+/// them, put together in `buffer`.
+fn blocks_of<'a>(contents: &[u8], index: usize, count: usize, buffer: &'a mut [u8]) -> &'a [u8] {
+    let buffer = &mut buffer[..count * BLOCK_BYTES];
     let start = (index * BLOCK_BYTES).min(contents.len());
-    let end = (start + BLOCK_BYTES).min(contents.len());
-    block[..end - start].copy_from_slice(&contents[start..end]);
-    block
+    let end = (start + buffer.len()).min(contents.len());
+    buffer[..end - start].copy_from_slice(&contents[start..end]);
+    buffer[end - start..].fill(0);
+    buffer
 }
 
 /// The long name built up from the entries before a file's own.

@@ -1,0 +1,12 @@
+[package]
+name = "actions"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+
+[lib]
+bench = false
+
+[dependencies]
+gip = { path = "../gip" }
+hid_report = { path = "../hid_report" }

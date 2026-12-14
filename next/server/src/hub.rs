@@ -1,7 +1,10 @@
-//! Sends bytes from the serial port to every connected viewer.
+//! Sends bytes from the serial port to every connected viewer, and to a `Watcher`, which
+//! spots the packets in them that pages care about.
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
+
+use crate::events::Watcher;
 
 /// Each viewer first receives this, the history's length, and a newline, so it
 /// can tell old output from new. It's readable text, so `nc` works as a viewer.
@@ -11,11 +14,16 @@ pub struct Hub<W> {
     history: VecDeque<u8>,
     history_capacity: usize,
     viewers: Vec<W>,
+    watcher: Option<Watcher>,
 }
 
 impl<W: Write> Hub<W> {
     pub fn new(history_capacity: usize) -> Self {
-        Self { history: VecDeque::new(), history_capacity, viewers: Vec::new() }
+        Self { history: VecDeque::new(), history_capacity, viewers: Vec::new(), watcher: None }
+    }
+
+    pub fn set_watcher(&mut self, watcher: Watcher) {
+        self.watcher = Some(watcher);
     }
 
     /// Sends the header and history, then adds the viewer for future bytes.
@@ -34,6 +42,9 @@ impl<W: Write> Hub<W> {
         self.history.drain(..excess);
 
         self.viewers.retain_mut(|viewer| viewer.write_all(bytes).is_ok());
+        if let Some(watcher) = self.watcher.as_mut() {
+            watcher.watch(bytes);
+        }
     }
 
     pub fn viewer_count(&self) -> usize {

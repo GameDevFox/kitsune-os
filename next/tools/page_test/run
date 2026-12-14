@@ -1,9 +1,13 @@
 #!/bin/bash
 # Tests the video page in a throwaway headless browser, and its sound player in Node.
 # None of these can reach the Pi:
-# keys.mjs stubs out the network, and reload.mjs serves the page itself.
-# PAGE_HTML can point at another copy of the page, such as a mutated one.
+# keys.mjs stubs out the network, and reload.mjs serves the page itself. Both use the
+# built page in web/dist, which this builds first, or PAGE_DIST, such as a mutated copy.
+# The page's own unit tests, such as its sound player's, run in Vitest.
 HERE="$(cd "$(dirname "$0")" && pwd)"
+if [ -z "$PAGE_DIST" ]; then
+  (cd "$HERE/../../web" && npm run build --silent >/dev/null) || { echo "the page didn't build"; exit 1; }
+fi
 PORT=9333
 WORK="$(mktemp -d)"
 # Without --password-store=basic, Chromium waits on KDE Wallet and navigation hangs.
@@ -21,6 +25,6 @@ done
 [ -n "$ready" ] || { echo "the browser never became ready"; exit 1; }
 timeout 60 node "$HERE/keys.mjs" "$PORT" "$WORK"; keys=$?
 timeout 90 node "$HERE/reload.mjs" "$PORT"; reload=$?
-timeout 30 node --test "$HERE/sound.mjs"; sound=$?
-echo "keys exit $keys, reload exit $reload, sound exit $sound"
-[ "$keys" -eq 0 ] && [ "$reload" -eq 0 ] && [ "$sound" -eq 0 ]
+(cd "$HERE/../../web" && timeout 60 npm test --silent); unit=$?
+echo "keys exit $keys, reload exit $reload, unit tests exit $unit"
+[ "$keys" -eq 0 ] && [ "$reload" -eq 0 ] && [ "$unit" -eq 0 ]

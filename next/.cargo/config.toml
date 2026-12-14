@@ -4,6 +4,7 @@
 target = "aarch64-unknown-none-softfloat"
 
 [alias]
+input = "run --quiet --package input --target host-tuple --"
 pi = "run --quiet --package pi --target host-tuple --"
 # In release, as it handles every byte of the video. Debug used over 3 times the CPU.
 server = "run --quiet --release --package server --target host-tuple --"

@@ -16,6 +16,45 @@ fn rng() -> Option<Rng> {
     Some(Rng::new(devices::address_of("random").or_else(|| devices::address_of("rng"))?))
 }
 
+/// Random numbers for a level's cases: the generator's, or, should there be none or it stop
+/// giving words, a seeded generator's, seeded from the timer, so a check still runs.
+pub struct Hardware {
+    rng: Option<Rng>,
+    fallback: levels::Seeded,
+}
+
+impl Hardware {
+    pub fn new() -> Self {
+        let rng = rng();
+        if let Some(rng) = &rng {
+            rng.start();
+        }
+        Self { rng, fallback: levels::Seeded::new(u64::from(board::microseconds())) }
+    }
+
+    fn word(&self) -> Option<u32> {
+        let rng = self.rng.as_ref()?;
+        let waiting = board::microseconds();
+        loop {
+            if let Some(word) = rng.try_next() {
+                return Some(word);
+            }
+            if board::microseconds().wrapping_sub(waiting) > WAIT_MICROSECONDS {
+                return None;
+            }
+        }
+    }
+}
+
+impl levels::Random for Hardware {
+    fn next_u64(&mut self) -> u64 {
+        match self.word().zip(self.word()) {
+            Some((high, low)) => u64::from(high) << BITS_PER_WORD | u64::from(low),
+            None => self.fallback.next_u64(),
+        }
+    }
+}
+
 /// Starts the generator, then gathers words and prints how random they look: about half
 /// their bits set, and no word repeated.
 pub fn check() {

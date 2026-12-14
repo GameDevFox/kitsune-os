@@ -35,9 +35,10 @@ impl GpuCube {
         Some(Self { scene, frame: 0, frames_timed: 0, microseconds_drawing: 0 })
     }
 
-    /// Draws the next frame. Returns false if the GPU timed out.
-    pub fn draw(&mut self) -> bool {
+    /// Draws the next frame into `framebuffer`. Returns false if the GPU timed out.
+    pub fn draw(&mut self, framebuffer: &Framebuffer) -> bool {
         let start = board::microseconds();
+        self.scene.draw_into(framebuffer);
         let angles = angles_at(self.frame);
         let rotated = CORNERS.map(|corner| rotate(corner, angles));
         for (face_number, face) in FACES.iter().enumerate() {
@@ -52,6 +53,8 @@ impl GpuCube {
             }
         }
         let good = self.scene.render();
+        // The GPU writes RAM itself, past `put_row` and `fill_rect`.
+        framebuffer.note_drawn(LEFT as isize, TOP as isize, crate::cube::SIZE, crate::cube::SIZE);
         self.frame = (self.frame + 1) % TURN;
         self.frames_timed += 1;
         self.microseconds_drawing += u64::from(board::microseconds().wrapping_sub(start));
